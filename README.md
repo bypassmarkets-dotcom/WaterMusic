@@ -10,7 +10,7 @@
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt          # pytest for the test suite
-python3 -m pytest tests/ -q                  # 151 tests
+python3 -m pytest tests/ -q                  # 152 tests
 WATERMUSIC_HOST=0.0.0.0 WATERMUSIC_PORT=3000 WATERMUSIC_PUBLIC_URL=https://your-domain python3 server.py
 ```
 

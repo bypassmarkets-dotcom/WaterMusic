@@ -31,3 +31,7 @@ Modifications to WaterMusic (GPL-3.0-or-later). Original license and notices kep
 - Larger listen backlog so many phones can connect at the same moment.
 - `deploy/nginx.conf` sends `X-Forwarded-For`; `sing-together.service` raises the open-file and task limits. Copy both again when upgrading.
 - `scripts/setup-server.sh` sets up or upgrades a whole server with one command.
+
+## Fixed
+- Big screen froze behind Caddy: live updates were compressed and held back.
+- Guest page stopped with `store.get is not a function` before anyone could join.
