@@ -10,7 +10,7 @@
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt          # pytest for the test suite
-python3 -m pytest tests/ -q                  # 134 tests
+python3 -m pytest tests/ -q                  # 151 tests
 WATERMUSIC_HOST=0.0.0.0 WATERMUSIC_PORT=3000 WATERMUSIC_PUBLIC_URL=https://your-domain python3 server.py
 ```
 
@@ -28,7 +28,7 @@ New API endpoints (all POST are JSON, same-origin, cookie-authenticated; staff a
 `POST /wm/host/change-singer`, `POST /wm/admin/kick`, `POST /wm/admin/export`.
 `POST /wm/add` now accepts `mode` (`solo|duet|group`) and `members`; `POST /wm/guest/join` and `/wm/guest/nickname` accept `avatar`.
 
-Lyrics are **shared operator-entered LRC or manually timed lines only** — the app never invents lyrics or timestamps, and ordinary YouTube videos do not pretend to have synchronized lyrics. Respect copyright; do not upload lyrics you are not licensed to use.
+Lyrics are **stored per room, as operator-entered LRC or manually timed lines only** — the app never invents lyrics or timestamps, and ordinary YouTube videos do not pretend to have synchronized lyrics. Respect copyright; do not upload lyrics you are not licensed to use.
 
 ---
 

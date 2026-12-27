@@ -2,7 +2,7 @@
 
 Run: `python3 -m pytest tests/ -q -p no:cacheprovider`
 
-Result: **134 passed** (0 failed) — unit 91, integration 43.
+Result: **151 passed** (0 failed) — unit 91, integration 60.
 
 | Suite | Covers |
 | --- | --- |
@@ -12,5 +12,8 @@ Result: **134 passed** (0 failed) — unit 91, integration 43.
 | tests/unit/test_countdown.py | Bangkok UTC+7, targets, parts, phases, defaults, reconnect determinism |
 | tests/integration/test_rooms.py | room create/claim, invite PIN+QR, join/avatar, invalid PIN + rate limit, invite enforcement, duplicate claim, reconnect, close→410, 404, health, rename, leave, XSS string handling, bad JSON/content-type, cross-origin POST |
 | tests/integration/test_queue_api.py | add/dup/limit, cancel own vs others, admin reorder/clear, skip+history, staff-route authorization (11 routes), accepting lock, search, lyrics set/read/offset/delete/validation, reactions broadcast, voting, settings toggles, random song/singer, lucky draw, change-singer, export, countdown |
+| tests/integration/test_public_limits.py | per-room lyrics, lyrics return only with the same password, lyric cap/expiry/restart/v1 migration, room limits, visitor address, search cache and limit |
+
+Load check (2026-12-27, loopback, 50 rooms x 20 guests, no YouTube): all 1,000 live connections open in 1.5 s; before the larger listen backlog, 651 were open after 12 s.
 
 Not executed / not automated: real YouTube playback (needs network + browser), full QR scan by a physical phone camera, multi-device SSE timing under load. Browser check: landing loaded with no page JS errors (one CSP block from the sandbox's injected Cloudflare beacon, unrelated to the app).

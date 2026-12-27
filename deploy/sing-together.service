@@ -12,6 +12,9 @@ ExecStart=/opt/sing-together/.venv/bin/python server.py
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
+# Every open phone or screen holds one connection and one thread.
+LimitNOFILE=65536
+TasksMax=8192
 
 [Install]
 WantedBy=multi-user.target

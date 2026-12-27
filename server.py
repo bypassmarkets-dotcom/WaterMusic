@@ -12,6 +12,7 @@ Live updates over Server-Sent Events.
 import base64
 import gzip
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -45,7 +46,8 @@ BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 ROOMS_FILE = BASE_DIR / "rooms.json"
 LYRICS_FILE = BASE_DIR / "lyrics.json"
-LYRICS_FORMAT = b"WaterMusic encrypted lyrics v1\n"
+LYRICS_FORMAT_V1 = b"WaterMusic encrypted lyrics v1\n"  # one map shared by every room
+LYRICS_FORMAT = b"WaterMusic encrypted lyrics v2\n"     # one map per room
 
 # Selectable party avatars (emoji).  Guests pick one when joining.
 AVATARS = ["🎤", "🎸", "🎧", "🌟", "🔥", "😎", "🦄", "🐱", "🐶", "🍀", "👑", "💫"]
@@ -85,6 +87,18 @@ GUEST_COOKIE = "__Host-wmg"
 LEGACY_GUEST_COOKIE = "wmg"
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{22,64}")
 COOKIE_MAX_AGE = 14 * 86400
+# Public-use limits. Mobile carriers put many people behind one address, so the
+# per-address limits are deliberately generous.
+MAX_ROOMS = int(_watermusic_env("MAX_ROOMS", "300"))                       # open rooms at once
+ROOM_CREATE_LIMIT = int(_watermusic_env("ROOMS_PER_IP", "20"))             # new rooms per address
+ROOM_CREATE_WINDOW = 600.0
+SEARCH_LIMIT = 15                                                          # searches per participant
+SEARCH_IP_LIMIT = int(_watermusic_env("SEARCHES_PER_IP", "120"))           # searches per address
+SEARCH_WINDOW = 60.0
+SEARCH_WAIT = 4.0         # seconds a search may wait for a free slot
+SEARCH_CACHE_TTL = 600.0
+SEARCH_CACHE_MAX = 500
+MAX_ROOM_LYRICS = 100     # songs with lyrics per room
 
 # ---------------- ความปลอดภัย: hash + กันเดาสุ่ม ----------------
 
@@ -203,6 +217,53 @@ def rate_fail(tag: str) -> None:
         RATE_HITS.setdefault(tag, []).append(time.monotonic())
 
 
+USAGE: dict = {}  # tag -> (window seconds, [monotonic timestamps])
+
+
+def take_quota(tag: str, limit: int, window: float) -> bool:
+    """Record one use of ``tag``; False when ``limit`` uses fall inside ``window``."""
+    now = time.monotonic()
+    with RATE_LOCK:
+        hits = [t for t in USAGE.get(tag, (window, []))[1] if t > now - window]
+        allowed = len(hits) < limit
+        if allowed:
+            hits.append(now)
+        USAGE[tag] = (window, hits)
+        return allowed
+
+
+def prune_quotas() -> None:
+    now = time.monotonic()
+    with RATE_LOCK:
+        for tag, (window, hits) in list(USAGE.items()):
+            if not hits or hits[-1] <= now - window:
+                del USAGE[tag]
+
+
+def client_address_key(peer: str, forwarded: str) -> str:
+    """Address used for per-visitor limits, or "" when it cannot be known.
+
+    The last X-Forwarded-For entry is the one our own reverse proxy wrote. It is
+    believed only when the connection comes from a local or private address. A
+    local proxy that sends no header yields "", so visitors never share one limit.
+    """
+    try:
+        address = ipaddress.ip_address(peer.split("%", 1)[0])
+        if address.is_loopback or address.is_private:
+            last = forwarded.rsplit(",", 1)[-1].strip()
+            if last:
+                address = ipaddress.ip_address(last)
+            elif address.is_loopback:
+                return ""
+    except ValueError:
+        return ""
+    if address.version == 6:
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network((address, 64), strict=False))
+    return str(address)
+
+
 # --------------------------------------------------------------------------- #
 # Rooms
 # --------------------------------------------------------------------------- #
@@ -247,7 +308,8 @@ def new_room(key: str, password: dict) -> dict:
         "luckyWinners": [],      # lucky-draw winners in the current round
         "party": party_engine.default_settings(),
         "draw": None,            # latest random-singer / lucky-draw announcement
-        "lyrics_rev": 0,         # bumped whenever shared lyrics change
+        "lyrics_rev": 0,         # bumped whenever the room's lyrics change
+        "lyrics_id": secrets.token_urlsafe(24),  # which lyrics store the room uses
         "playing": False,
         "pos": 0.0,
         "at": time.time(),
@@ -423,30 +485,67 @@ def public_state(room: dict, guest: dict | None = None) -> dict:
     }
 
 
-# ---- shared lyrics store (encrypted, server-side) ------------------------- #
+# ---- lyrics store, one map per room (encrypted, server-side) -------------- #
 
-LYRICS: dict = {}
+LYRICS: dict = {}  # lyrics id -> {"usedAt": epoch, "videos": {video id: record}}
 LYRICS_LOCK = threading.Lock()
 
 
-def lyrics_get(video_id: str) -> dict | None:
+class LyricsFull(Exception):
+    pass
+
+
+def lyrics_id(key: str, password: str) -> str:
+    """Stable id for a room name + password.
+
+    Reopening a room with the same password finds its lyrics again; anyone else
+    who takes the same name later gets an empty store.
+    """
+    salt = hashlib.sha256(b"lyrics|" + key.encode("utf-8")).digest()[:16]
+    return _hash_password(password, salt)["hash"]
+
+
+def lyrics_get(room: dict, video_id: str) -> dict | None:
     with LYRICS_LOCK:
-        record = LYRICS.get(video_id)
+        record = LYRICS.get(room["lyrics_id"], {}).get("videos", {}).get(video_id)
         return json.loads(json.dumps(record)) if record else None
 
 
-def lyrics_put(record: dict) -> None:
+def lyrics_put(room: dict, record: dict) -> None:
     with LYRICS_LOCK:
-        LYRICS[record["videoId"]] = record
+        bucket = LYRICS.setdefault(room["lyrics_id"], {"usedAt": 0.0, "videos": {}})
+        if record["videoId"] not in bucket["videos"] and len(bucket["videos"]) >= MAX_ROOM_LYRICS:
+            raise LyricsFull
+        bucket["videos"][record["videoId"]] = record
+        bucket["usedAt"] = time.time()
     save_lyrics()
 
 
-def lyrics_delete(video_id: str) -> bool:
+def lyrics_delete(room: dict, video_id: str) -> bool:
     with LYRICS_LOCK:
-        removed = LYRICS.pop(video_id, None) is not None
+        bucket = LYRICS.get(room["lyrics_id"], {"videos": {}})
+        removed = bucket["videos"].pop(video_id, None) is not None
+        if removed and not bucket["videos"]:
+            LYRICS.pop(room["lyrics_id"], None)
     if removed:
         save_lyrics()
     return removed
+
+
+def prune_lyrics() -> None:
+    """Forget lyrics of rooms that have not been open for COOKIE_MAX_AGE."""
+    now = time.time()
+    with LOCK:
+        live = {room["lyrics_id"] for room in ROOMS.values() if not room["closed"]}
+    with LYRICS_LOCK:
+        for bucket_id, bucket in LYRICS.items():
+            if bucket_id in live:
+                bucket["usedAt"] = now
+        stale = [k for k, bucket in LYRICS.items() if now - bucket["usedAt"] > COOKIE_MAX_AGE]
+        for bucket_id in stale:
+            del LYRICS[bucket_id]
+    if stale:
+        save_lyrics()
 
 
 def save_lyrics(*, required: bool = False) -> None:
@@ -478,7 +577,8 @@ def load_lyrics() -> None:
         raw = LYRICS_FILE.read_bytes()
     except FileNotFoundError:
         return
-    if not raw.startswith(LYRICS_FORMAT):
+    legacy = raw.startswith(LYRICS_FORMAT_V1)
+    if not legacy and not raw.startswith(LYRICS_FORMAT):
         raise RuntimeError(f"Unable to read lyric store at {LYRICS_FILE}; the file was left untouched.")
     try:
         data = json.loads(rooms_cipher().decrypt(raw[len(LYRICS_FORMAT):]))
@@ -486,12 +586,37 @@ def load_lyrics() -> None:
             raise ValueError("expected a lyric map")
     except (InvalidToken, OSError, ValueError):
         raise RuntimeError(f"Unable to read lyric store at {LYRICS_FILE}; the file was left untouched.") from None
+    def records(videos) -> dict:
+        if not isinstance(videos, dict):
+            return {}
+        return {
+            video_id: {**record, "videoId": video_id}
+            for video_id, record in videos.items()
+            if isinstance(record, dict) and VIDEO_ID_RE.fullmatch(str(video_id))
+        }
+
+    now = time.time()
     with LYRICS_LOCK:
         LYRICS.clear()
-        for video_id, record in data.items():
-            if isinstance(record, dict) and VIDEO_ID_RE.fullmatch(str(video_id)):
-                record["videoId"] = video_id
-                LYRICS[video_id] = record
+        if legacy:
+            # The old store was shared: every room that is still open keeps a copy.
+            for room in ROOMS.values():
+                if not room["closed"] and data:
+                    LYRICS[room["lyrics_id"]] = {"usedAt": now, "videos": records(data)}
+        else:
+            for bucket_id, bucket in data.items():
+                if isinstance(bucket, dict):
+                    LYRICS[bucket_id] = {
+                        "usedAt": float(bucket.get("usedAt") or now),
+                        "videos": records(bucket.get("videos")),
+                    }
+    if legacy:
+        backup = LYRICS_FILE.with_name(LYRICS_FILE.name + ".v1")
+        if not backup.exists():
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as file:
+                file.write(raw)
+        save_lyrics(required=True)
 
 
 # ---- persistence (cheap: rooms survive a service restart) ------------------ #
@@ -684,6 +809,28 @@ def yt_search(query: str, limit: int = 12) -> list:
 
     walk(data)
     return found
+
+
+SEARCH_CACHE: dict = {}  # normalized term -> (monotonic time, results)
+SEARCH_CACHE_LOCK = threading.Lock()
+
+
+def search_cache_get(term: str) -> list | None:
+    with SEARCH_CACHE_LOCK:
+        hit = SEARCH_CACHE.get(term.casefold())
+        if hit and time.monotonic() - hit[0] < SEARCH_CACHE_TTL:
+            return [item.copy() for item in hit[1]]
+        return None
+
+
+def search_cache_put(term: str, results: list) -> None:
+    if not results:
+        return
+    with SEARCH_CACHE_LOCK:
+        SEARCH_CACHE.pop(term.casefold(), None)
+        while len(SEARCH_CACHE) >= SEARCH_CACHE_MAX:
+            SEARCH_CACHE.pop(next(iter(SEARCH_CACHE)))
+        SEARCH_CACHE[term.casefold()] = (time.monotonic(), [item.copy() for item in results])
 
 
 def extract_video_id(url: str):
@@ -1035,6 +1182,8 @@ def cleanup_worker():
             for key, hits in list(RATE_HITS.items()):
                 if hits[-1] <= cutoff:
                     del RATE_HITS[key]
+        prune_quotas()
+        prune_lyrics()
         with LOCK:
             rooms = list(ROOMS.items())
         for key, room in rooms:
@@ -1160,6 +1309,11 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         return self._json(status, {"error": error})
 
+    def _visitor(self) -> str:
+        return client_address_key(
+            self.client_address[0], ",".join(self.headers.get_all("X-Forwarded-For", []))
+        )
+
     def _same_origin_post(self) -> bool:
         if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
             return False
@@ -1265,21 +1419,35 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/wm/search":
                 room = get_or_die(query.get("room", ""))
                 with room["cond"]:
-                    self._room_participant(room, {})
-                if not SEARCH_WORK.acquire(blocking=False):
-                    return self._json(503, {"error": "ลองอีกครั้งในอีกสักครู่"})
-                try:
-                    term = query.get("q", "").strip()[:200]
-                    results = yt_search(term) if term else []
-                    ratings = video_age_ratings(
-                        [item["videoId"] for item in results], watch_wait=1.2, reserved_slots=2,
-                    )
-                    results = [item for item in results if ratings.get(item["videoId"]) is not True]
-                    for item in results:
-                        meta_store(item["videoId"], item)
-                    return self._json(200, {"results": results})
-                finally:
-                    SEARCH_WORK.release()
+                    guest, _ = self._room_participant(room, {})
+                term = " ".join(query.get("q", "").split())[:200]
+                if not term:
+                    return self._json(200, {"results": []})
+                results = search_cache_get(term)
+                if results is None:
+                    who = f"search|{room['key']}|{guest['id'] if guest else 'staff'}"
+                    visitor = self._visitor()
+                    if not take_quota(who, SEARCH_LIMIT, SEARCH_WINDOW) or (
+                        visitor and not take_quota(f"search-ip|{visitor}", SEARCH_IP_LIMIT, SEARCH_WINDOW)
+                    ):
+                        return self._json(429, {"error": "ลองอีกครั้งในอีกสักครู่", "code": "search_rate_limited"})
+                    if not SEARCH_WORK.acquire(timeout=SEARCH_WAIT):
+                        return self._json(503, {"error": "ลองอีกครั้งในอีกสักครู่"})
+                    try:
+                        # Someone may have finished the same search while this one waited.
+                        results = search_cache_get(term)
+                        if results is None:
+                            results = yt_search(term)
+                            ratings = video_age_ratings(
+                                [item["videoId"] for item in results], watch_wait=1.2, reserved_slots=2,
+                            )
+                            results = [item for item in results if ratings.get(item["videoId"]) is not True]
+                            search_cache_put(term, results)
+                    finally:
+                        SEARCH_WORK.release()
+                for item in results:
+                    meta_store(item["videoId"], item)
+                return self._json(200, {"results": results})
 
             if path == "/wm/participants":
                 room = get_or_die(query.get("room", ""))
@@ -1302,7 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
                 video_id = query.get("videoId", "")
                 if not VIDEO_ID_RE.fullmatch(video_id):
                     return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
-                record = lyrics_get(video_id)
+                record = lyrics_get(room, video_id)
                 return self._json(200, {
                     "lyrics": lyric_engine.public_lyrics(record),
                     "lyricsRev": room.get("lyrics_rev", 0),
@@ -1759,7 +1927,10 @@ class Handler(BaseHTTPRequestHandler):
                 except lyric_engine.LyricsError as exc:
                     return self._json(400, {"error": str(exc), "code": exc.code})
                 record["updatedBy"] = "staff"
-                lyrics_put(record)
+                try:
+                    lyrics_put(room, record)
+                except LyricsFull:
+                    return self._json(409, {"error": "ห้องนี้เก็บเนื้อเพลงเต็มแล้ว ลบเพลงเก่าออกก่อน", "code": "lyrics_full"})
                 with room["cond"]:
                     room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
                     bump(room)
@@ -1774,7 +1945,7 @@ class Handler(BaseHTTPRequestHandler):
                 video_id = body.get("videoId")
                 if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
                     return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
-                record = lyrics_get(video_id)
+                record = lyrics_get(room, video_id)
                 if not record:
                     return self._json(404, {"error": "ยังไม่มีเนื้อเพลงของเพลงนี้", "code": "lyrics_missing"})
                 try:
@@ -1783,7 +1954,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(400, {"error": str(exc), "code": exc.code})
                 record["offsetMs"] = offset
                 record["updatedAt"] = time.time()
-                lyrics_put(record)
+                lyrics_put(room, record)
                 with room["cond"]:
                     room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
                     bump(room)
@@ -1798,7 +1969,7 @@ class Handler(BaseHTTPRequestHandler):
                 video_id = body.get("videoId")
                 if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
                     return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
-                lyrics_delete(video_id)
+                lyrics_delete(room, video_id)
                 with room["cond"]:
                     room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
                     bump(room)
@@ -1960,11 +2131,22 @@ class Handler(BaseHTTPRequestHandler):
             bump(room)
             return {"room": key, "cmdSeq": room["cmd_seq"], "hostSession": session}
 
+        quota_taken = False
         while True:
             room = get_room(key)
             created = room is None or bool(room["closed"])
             if created:
+                with LOCK:
+                    full = sum(not r["closed"] for r in ROOMS.values()) >= MAX_ROOMS
+                if full:
+                    return self._json(503, {"error": "ตอนนี้มีห้องเปิดเต็มแล้ว ลองใหม่ภายหลัง", "code": "rooms_full"})
+                if not quota_taken:
+                    visitor = self._visitor()
+                    if visitor and not take_quota(f"room|{visitor}", ROOM_CREATE_LIMIT, ROOM_CREATE_WINDOW):
+                        return self._json(429, {"error": "เปิดห้องถี่เกินไป รอสักครู่แล้วลองใหม่", "code": "room_rate_limited"})
+                    quota_taken = True
                 candidate = new_room(key, _hash_password(password))
+                candidate["lyrics_id"] = lyrics_id(key, password)
                 with LOCK:
                     if ROOMS.get(key) is not room:
                         continue
@@ -2289,11 +2471,16 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class Server(ThreadingHTTPServer):
+    # The default backlog of 5 drops connections when many phones open the page at once.
+    request_queue_size = 1024
+
+
 def main():
     def stop(_signum, _frame):
         raise KeyboardInterrupt
 
-    with ThreadingHTTPServer((HOST, PORT), Handler) as server:
+    with Server((HOST, PORT), Handler) as server:
         invite_cipher()
         load_rooms()
         load_lyrics()
