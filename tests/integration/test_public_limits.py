@@ -146,3 +146,19 @@ def test_search_is_limited_per_guest(server_env, host_setup, monkeypatch):
     codes = [a.get(f"/wm/search?room={room}&q=limit-{i}")[0] for i in range(3)]
     assert codes == [200, 200, 429]
     assert b.get(f"/wm/search?room={room}&q=limit-b")[0] == 200
+
+
+# ------------------------------------------------------------ live updates
+
+def test_live_updates_forbid_compression(server_env, host_setup):
+    """A compressing proxy holds back small updates, so the big screen freezes."""
+    import http.client
+    client = host_setup["client"]
+    conn = http.client.HTTPConnection("127.0.0.1", server_env["port"], timeout=5)
+    conn.request("GET", f"/wm/events?room={host_setup['room']}&role=host&hostSession={host_setup['session']}",
+                 headers={"Cookie": "; ".join(f"{k}={v}" for k, v in client.cookies.items())})
+    resp = conn.getresponse()
+    assert resp.status == 200
+    assert resp.getheader("Content-Encoding") == "identity"
+    assert "no-transform" in resp.getheader("Cache-Control")
+    conn.close()

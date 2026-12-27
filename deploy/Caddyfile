@@ -1,6 +1,8 @@
 # SING TOGETHER 2027 — Caddy HTTPS reverse proxy
 music.example.com {
-    encode zstd gzip
+    # Never compress the live updates: the compressor holds them back and screens freeze.
+    @page not path /wm/events
+    encode @page zstd gzip
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1
     }

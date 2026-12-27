@@ -2411,7 +2411,9 @@ class Handler(BaseHTTPRequestHandler):
     def _sse(self, room: dict, role: str, session_key: str):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
+        # An explicit encoding stops proxies from compressing, and so delaying, the stream.
+        self.send_header("Cache-Control", "no-store, no-transform")
+        self.send_header("Content-Encoding", "identity")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
