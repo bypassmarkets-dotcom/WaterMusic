@@ -3,10 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#04122f">
-  <title>WaterMusic</title>
+  <meta name="theme-color" content="#070b22">
+  <title>SING TOGETHER 2027 — จอใหญ่</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Thai:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/party.css">
 </head>
 <body>
 
@@ -29,12 +33,15 @@
   <symbol id="i-limit" viewBox="0 0 24 24"><path d="M4 7h4m4 0h8M4 17h10m4 0h2"/><circle cx="10" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 4v8"/><path d="M7 6.5a7 7 0 1 0 10 0"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-stage" viewBox="0 0 24 24"><path d="M3 5h18v11H3z"/><path d="M7 20h10"/><path d="M12 16v4"/><path d="M8 9.5l2.5 2.5L16 7.5"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.2"/><circle cx="15" cy="15" r="1.2"/><circle cx="15" cy="9" r="1.2"/><circle cx="9" cy="15" r="1.2"/></symbol>
+  <symbol id="i-gift" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="1.5"/><path d="M4 13h16"/><path d="M12 9v11"/><path d="M12 9c-1.5-3-5-3.5-5-1.2S10 9 12 9c2 0 5 .2 5-1.2S13.5 6 12 9z"/></symbol>
 </defs></svg>
 
 <div id="startOv" class="menu-motion">
   <form class="gate" id="gateForm" autocomplete="off">
-    <h1 class="brand">Water<b>Music</b></h1>
-    <p>อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเพิ่มเพลงมาขึ้นที่นี่</p>
+    <h1 class="brand">SING<b> TOGETHER</b> 2027</h1>
+    <p>อุปกรณ์นี้จะเป็น "จอใหญ่" ทุกคนจะเลือกเพลงและเข้าคิวนักร้องที่นี่</p>
     <input id="pwKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off">
     <input id="pw" type="password" placeholder="รหัสห้อง (ถ้าเป็นห้องใหม่ ตั้งเองได้เลย)">
     <button class="btn" id="startBtn"><svg class="ic"><use href="#i-door"></use></svg><span id="startLabel">เปิดห้อง</span></button>
@@ -50,11 +57,24 @@
     <div class="stage" id="stage">
       <div id="player"></div>
       <div id="idle">
-        <div class="brand">Water<b>Music</b></div>
-        <img class="qr idleqr" id="qrBig" alt="QR สำหรับสแกนเพิ่มเพลง" hidden>
+        <div class="brand">SING<b> TOGETHER</b> 2027</div>
+        <img class="qr idleqr" id="qrBig" alt="QR สำหรับสแกนเข้าห้อง" hidden>
         <div class="joinurl">ชื่อห้อง: <span id="keyBig"></span></div>
         <div class="join-pin" id="pinBig" hidden><span>รหัสเข้าห้อง</span> <strong></strong></div>
+        <div class="muted" id="urlBig"></div>
       </div>
+      <div id="singerCard" class="st-singer-card hidden" aria-live="polite">
+        <div class="av" id="singerAvatar">🎤</div>
+        <div>
+          <div class="nm" id="singerName">—</div>
+          <div class="md" id="singerMode">ร้องเดี่ยว</div>
+          <div class="sg" id="singerGroup"></div>
+        </div>
+      </div>
+      <div id="tvCountdown" class="st-chip" aria-label="นับถอยหลังปีใหม่">
+        <span aria-hidden="true">🎆</span><span id="tvCdText">—</span>
+      </div>
+      <div id="lyricsLayer" hidden aria-live="off"></div>
       <div id="banner" class="hidden">
         <div class="t" id="bT"></div>
         <div class="b" id="bB"></div>
@@ -68,9 +88,13 @@
       <button class="btn small ghost" id="cRestart"><svg class="ic"><use href="#i-restart"></use></svg>เริ่มใหม่</button>
       <button class="btn small ghost" id="cVolDown"><svg class="ic"><use href="#i-vol-down"></use></svg>ลดเสียง</button>
       <button class="btn small ghost" id="cVolUp"><svg class="ic"><use href="#i-vol-up"></use></svg>เพิ่มเสียง</button>
+      <button class="btn small ghost" id="cStage" title="โหมดเวที: ซ่อนปุ่มและคิว ให้เหลือวิดีโอ+เนื้อเพลงเต็มจอ"><svg class="ic"><use href="#i-stage"></use></svg><span id="cStageLabel">โหมดเวที</span></button>
       <button class="btn small ghost" id="cFull"><svg class="ic"><use href="#i-expand"></use></svg><span id="cFullLabel">เต็มจอ</span></button>
+      <button class="btn small ghost" id="cLyricSize" title="ขนาดตัวอักษรเนื้อเพลง"><b style="font-size:16px">A</b> <span id="cLyricSizeLabel">46</span></button>
       <button class="btn small ghost" id="cAccept"><svg class="ic"><use href="#i-lock"></use></svg><span id="cAcceptLabel">หยุดรับเพลง</span></button>
       <button class="btn small ghost" id="cSongLimit" type="button" aria-haspopup="dialog"><svg class="ic" aria-hidden="true"><use href="#i-limit"></use></svg>จำกัดเพลงต่อคน</button>
+      <button class="btn small ghost" id="cRandomSong" type="button"><svg class="ic"><use href="#i-dice"></use></svg>สุ่มเพลง</button>
+      <button class="btn small ghost" id="cLucky" type="button"><svg class="ic"><use href="#i-gift"></use></svg>จับฉลาก</button>
       <button class="btn small danger" id="cClear"><svg class="ic"><use href="#i-trash"></use></svg>ล้างคิว</button>
       <button class="btn small danger" id="cClose"><svg class="ic"><use href="#i-power"></use></svg>ปิดห้อง</button>
       <div class="bar"><i id="prog"></i></div>
@@ -80,9 +104,9 @@
 
   <aside class="side-col" id="sideCol">
     <div class="panel join-card">
-      <img class="qr joinqr" id="qrSmall" alt="QR สำหรับสแกนเพิ่มเพลง" hidden>
+      <img class="qr joinqr" id="qrSmall" alt="QR สำหรับสแกนเข้าห้อง" hidden>
       <div class="info">
-        <h3>สแกนเพื่อเพิ่มเพลง</h3>
+        <h3>สแกนเพื่อเข้าห้อง</h3>
         <div class="key" id="keySmall"></div>
         <div class="join-pin" id="pinSmall" hidden><span>รหัสเข้าห้อง</span> <strong></strong></div>
         <div class="muted" id="urlSmall"></div>
@@ -91,11 +115,34 @@
     </div>
 
     <div class="panel queue-panel">
-      <h2 class="sec"><span id="queueTitle">คิวถัดไป</span><span id="qcount"></span></h2>
+      <h2 class="sec"><span id="queueTitle">คิวนักร้อง</span><span id="qcount"></span></h2>
       <div id="queue" role="region" aria-labelledby="queueTitle" tabindex="0"></div>
+    </div>
+
+    <div class="panel queue-panel">
+      <h2 class="sec"><span>อันดับปาร์ตี้</span></h2>
+      <div id="leaderboard" class="muted">ยังไม่มีคะแนน</div>
     </div>
   </aside>
 </main>
+
+<div id="fxLayer" class="st-fx" aria-hidden="true"></div>
+<div id="reactionFeed" class="st-reaction-feed" aria-hidden="true"></div>
+<div id="midnightOv" class="st-midnight" hidden role="dialog" aria-label="สุขสันต์วันปีใหม่">
+  <div class="inner">
+    <div class="lead">HAPPY NEW YEAR</div>
+    <div class="year" id="midnightYear">2027</div>
+    <div class="msg">🎉 สุขสันต์วันปีใหม่! ร้องเพลงฉลองกันต่อเลย 🎉</div>
+    <div class="close-hint">แตะเพื่อกลับสู่เวที</div>
+  </div>
+</div>
+<div id="announce" class="st-announce" hidden role="status" aria-live="assertive">
+  <div class="inner">
+    <div class="lead" id="announceLead"></div>
+    <div class="who" id="announceWho"></div>
+    <div class="song" id="announceSong"></div>
+  </div>
+</div>
 
 <div id="takeoverOv" class="takeover menu-motion" role="alertdialog" aria-modal="true" aria-labelledby="takeoverMsg" inert>
   <div class="takeover-card">
@@ -106,6 +153,8 @@
 </div>
 <script src="/i18n.js"></script>
 <script src="/song-limit.js"></script>
-  <script src="/host.js"></script>
+<script src="/party.js"></script>
+<script src="/karaoke.js"></script>
+<script src="/host.js"></script>
 </body>
 </html>

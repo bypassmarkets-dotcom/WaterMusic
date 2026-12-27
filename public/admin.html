@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b22">
+  <title>SING TOGETHER 2027 — ผู้ดูแล</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Thai:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/party.css">
+</head>
+<body>
+
+<section class="st-login" id="loginView">
+  <form class="box st-card" id="loginForm" autocomplete="off">
+    <h1 class="brand" style="margin:0;font-size:1.5rem">SING<b> TOGETHER</b> 2027</h1>
+    <p class="muted" style="margin:0">แผงควบคุมผู้ดูแลห้อง <b id="loginRoom" translate="no"></b></p>
+    <input id="loginPw" type="password" placeholder="รหัสผ่านห้อง" required style="width:100%;background:rgba(6,9,30,.8);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--text)">
+    <button class="btn" type="submit">เข้าสู่แผงผู้ดูแล</button>
+    <div class="form-error" id="loginError" role="alert"></div>
+    <a class="btn small ghost" href="/">กลับหน้าแรก</a>
+  </form>
+</section>
+
+<main class="admin-shell hidden" id="panel">
+  <header class="admin-head">
+    <div>
+      <h1 class="brand">ผู้ดูแล · <span id="roomName" translate="no"></span></h1>
+      <div class="admin-row" style="margin-top:6px">
+        <span class="st-pill gold" id="pillGuests">ผู้เข้าร่วม 0</span>
+        <span class="st-pill" id="pillNow">ยังไม่มีเพลง</span>
+        <span class="st-pill purple" id="pillCd">—</span>
+      </div>
+    </div>
+    <div class="admin-row">
+      <a class="btn small ghost" href="/host/" target="_blank" rel="noopener">เปิดจอใหญ่</a>
+      <button class="btn small ghost" id="btnLogout" type="button">ออกจากระบบ</button>
+    </div>
+  </header>
+
+  <div class="admin-grid">
+    <section class="admin-card" aria-labelledby="hPlayback">
+      <h2 id="hPlayback">ควบคุมการเล่น</h2>
+      <div class="admin-row">
+        <button class="btn small ghost" data-cmd="toggle">▶/⏸ หยุด–เล่น</button>
+        <button class="btn small ghost" data-cmd="restart">↺ เริ่มใหม่</button>
+        <button class="btn small ghost" data-cmd="voldown">🔉 ลดเสียง</button>
+        <button class="btn small ghost" data-cmd="volup">🔊 เพิ่มเสียง</button>
+        <button class="btn small ghost" id="btnSkip" type="button">⏭ ข้ามเพลง</button>
+      </div>
+      <div class="admin-row">
+        <label class="muted" for="limitInput" style="font-size:.85rem">จำกัดเพลงต่อคน</label>
+        <input id="limitInput" type="number" min="0" step="1" style="width:110px" value="0">
+        <button class="btn small" id="btnLimit" type="button">บันทึก</button>
+        <button class="btn small ghost" id="btnAccept" type="button">หยุดรับเพลง</button>
+      </div>
+      <div class="admin-row">
+        <button class="btn small ghost" id="btnRandomSong" type="button">🎲 สุ่มเพลงขึ้นคิวก่อน</button>
+        <button class="btn small ghost" id="btnRandomSinger" type="button">🎲 สุ่มนักร้อง</button>
+        <button class="btn small ghost" id="btnLucky" type="button">🎁 จับฉลาก</button>
+      </div>
+      <div class="admin-toggle"><span>เปิดให้โหวตเพลง</span><button type="button" class="admin-switch" role="switch" data-setting="voting" aria-pressed="true" aria-label="โหวตเพลง"></button></div>
+      <div class="admin-toggle"><span>เปิดให้ส่งรีแอ็กชัน</span><button type="button" class="admin-switch" role="switch" data-setting="reactions" aria-pressed="true" aria-label="รีแอ็กชัน"></button></div>
+      <div class="admin-row">
+        <button class="btn small ghost" id="btnExport" type="button">⬇ ส่งออกสรุปงาน (JSON)</button>
+        <button class="btn small danger" id="btnClear" type="button">ล้างคิว</button>
+        <button class="btn small danger" id="btnCloseRoan" type="button" hidden></button>
+        <button class="btn small danger" id="btnClose" type="button">ปิดห้อง</button>
+      </div>
+    </section>
+
+    <section class="admin-card" aria-labelledby="hQueue">
+      <h2 id="hQueue">คิวนักร้อง <span class="st-pill" id="queueCount">0</span></h2>
+      <div class="admin-list" id="adminQueue"><div class="muted">ไม่มีคิว</div></div>
+    </section>
+
+    <section class="admin-card" aria-labelledby="hGuests">
+      <h2 id="hGuests">ผู้เข้าร่วมออนไลน์</h2>
+      <div class="admin-list" id="adminGuests"><div class="muted">ยังไม่มีผู้เข้าร่วม</div></div>
+    </section>
+
+    <section class="admin-card" aria-labelledby="hSinger">
+      <h2 id="hSinger">เปลี่ยนนักร้อง / รูปแบบ</h2>
+      <label class="muted" style="font-size:.82rem" for="singerName">ชื่อนักร้อง</label>
+      <input id="singerName" type="text" maxlength="24" placeholder="ชื่อนักร้อง">
+      <label class="muted" style="font-size:.82rem" for="singerAvatar">อวาตาร์</label>
+      <input id="singerAvatar" type="text" maxlength="4" placeholder="🎤">
+      <label class="muted" style="font-size:.82rem" for="singerMode">โหมดการร้อง</label>
+      <select id="singerMode">
+        <option value="solo">ร้องเดี่ยว</option>
+        <option value="duet">คู่ดูเอต</option>
+        <option value="group">ร้องกลุ่ม</option>
+      </select>
+      <label class="muted" style="font-size:.82rem" for="singerMembers">ชื่อเพื่อนร่วมร้อง (คั่นด้วย ,)</label>
+      <input id="singerMembers" type="text" placeholder="ชื่อ, ชื่อ">
+      <button class="btn small" id="btnChangeSinger" type="button">บันทึกการเปลี่ยนนักร้อง (เพลงปัจจุบัน)</button>
+    </section>
+
+    <section class="admin-card" aria-labelledby="hLyrics">
+      <h2 id="hLyrics">เนื้อเพลงซิงก์ (LRC)</h2>
+      <div class="admin-row">
+        <input id="lyricsVideo" type="text" class="grow" placeholder="YouTube video ID (11 ตัวอักษร)" maxlength="11">
+        <button class="btn small ghost" id="btnLyricsLoad" type="button">โหลดเนื้อเพลง</button>
+      </div>
+      <label class="muted" style="font-size:.82rem" for="lrcText">วางไฟล์ LRC หรือแก้ไขโดยตรง — บรรทัดขึ้นต้นด้วย [mm:ss.xx] ข้อความ • ห้ามคัดลอกเนื้อเพลงที่มีลิขสิทธิ์โดยไม่ได้รับอนุญาต</label>
+      <textarea id="lrcText" placeholder="[00:10.00] บรรทัดแรก&#10;[00:15.50] บรรทัดสอง" spellcheck="false"></textarea>
+      <div class="admin-row">
+        <label class="muted" for="offsetInput" style="font-size:.82rem">Offset (ms)</label>
+        <input id="offsetInput" type="number" step="100" value="0" style="width:110px">
+        <button class="btn small" id="btnLyricsSave" type="button">บันทึกเนื้อเพลง</button>
+        <button class="btn small ghost" id="btnLyricsOffset" type="button">บันทึก offset</button>
+        <button class="btn small danger" id="btnLyricsDelete" type="button">ลบเนื้อเพลง</button>
+      </div>
+      <div class="muted" id="lyricsStatus" style="font-size:.8rem"></div>
+    </section>
+
+    <section class="admin-card" aria-labelledby="hLb">
+      <h2 id="hLb">อันดับปาร์ตี้ / ผู้โชคดี</h2>
+      <div class="admin-list" id="adminLb"><div class="muted">ยังไม่มีคะแนน</div></div>
+      <div class="admin-list" id="adminLucky"></div>
+    </section>
+  </div>
+</main>
+
+<script src="/i18n.js"></script>
+<script src="/song-limit.js"></script>
+<script src="/party.js"></script>
+<script src="/karaoke.js"></script>
+<script src="/admin.js"></script>
+</body>
+</html>

@@ -10,8 +10,13 @@
   const ROOM = decodeURIComponent(roomIdx >= 0 && segs[roomIdx + 1] ? segs[roomIdx + 1] : "");
   let invite = new URLSearchParams(location.hash.slice(1)).get("invite") || "";
   let nickname = "";
+  let avatar = "🎤";
+  let singMode = "solo";
+  let members = [];
   let S = null;
   let adminSession = null;
+  const P = window.WMParty;
+  const AVATARS = ["🎤", "🎸", "🎧", "🌟", "🔥", "😎", "🦄", "🐱", "🐶", "🍀", "👑", "💫"];
   let closed = false, leaving = false, adminRequest = false;
 
   function clearInvite() {
@@ -104,7 +109,23 @@
         toast("ห้องปิดรับเพลงชั่วคราว", "err");
         return;
       }
-      await api("/wm/add", { ...payload, room: ROOM, role: queueRole() });
+      const body = { ...payload, room: ROOM, role: queueRole() };
+      if (!adminSession) {
+        body.mode = singMode;
+        if (singMode !== "solo") {
+          const names = members.map((m) => m.trim()).filter(Boolean);
+          if (singMode === "duet" && names.length < 1) {
+            toast("ดูเอต: ใส่ชื่อคู่ร้องก่อน", "err");
+            return;
+          }
+          if (singMode === "group" && names.length < 2) {
+            toast("ร้องกลุ่ม: ใส่ชื่อเพื่อนอย่างน้อย 2 คน", "err");
+            return;
+          }
+          body.members = names;
+        }
+      }
+      await api("/wm/add", body);
       toast("เพิ่มเพลงแล้ว", "ok");
       $("#q").value = "";
       $("#results").innerHTML = "";
@@ -114,6 +135,78 @@
       toast(ageRestricted ? "วิดีโอนี้จำกัดอายุ" : e.message, "err");
     }
   }
+
+  /* ---- avatar picker on the access form ---- */
+  let chosenAvatar = "🎤";
+  (function buildAvatars() {
+    const grid = $("#avatarGrid");
+    if (!grid) return;
+    grid.innerHTML = AVATARS.map((a) =>
+      `<button type="button" class="st-avatar-opt" data-avatar="${esc(a)}" aria-pressed="false" aria-label="อวาตาร์ ${esc(a)}">${esc(a)}</button>`
+    ).join("");
+    grid.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-avatar]");
+      if (!btn) return;
+      chosenAvatar = btn.dataset.avatar;
+      grid.querySelectorAll("[data-avatar]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      store.set("wm.avatar", chosenAvatar);
+    });
+    const saved = store.get("wm.avatar");
+    chosenAvatar = AVATARS.includes(saved) ? saved : "🎤";
+    const pick = grid.querySelector(`[data-avatar="${chosenAvatar}"]`);
+    if (pick) pick.setAttribute("aria-pressed", "true");
+  })();
+
+  /* ---- singing mode picker (solo / duet / group) ---- */
+  function renderMembers() {
+    const list = $("#membersList");
+    if (!list) return;
+    list.innerHTML = members.map((m, i) => `
+      <div class="row" data-idx="${i}">
+        <input value="${esc(m)}" maxlength="24" placeholder="${singMode === "duet" ? "ชื่อคู่ร้อง" : "ชื่อเพื่อน"}" aria-label="ชื่อเพื่อนร่วมร้อง">
+        <button type="button" class="rm">ลบ</button>
+      </div>`).join("");
+    const box = $("#membersBox");
+    if (box) box.hidden = singMode === "solo";
+  }
+  (function wireMode() {
+    const row = $("#modeRow");
+    if (!row) return;
+    row.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-mode]");
+      if (!btn) return;
+      singMode = btn.dataset.mode;
+      row.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      if (singMode === "solo") members = [];
+      if (singMode === "duet" && members.length !== 1) members = [members[0] || ""];
+      if (singMode === "group" && members.length < 2) {
+        while (members.length < 2) members.push("");
+      }
+      renderMembers();
+    });
+    const addBtn = $("#addMemberBtn");
+    if (addBtn) addBtn.onclick = () => {
+      if (members.length >= 8) return toast("เพิ่มชื่อได้สูงสุด 8 คน", "err");
+      members.push("");
+      renderMembers();
+      const inputs = document.querySelectorAll("#membersList input");
+      if (inputs.length) inputs[inputs.length - 1].focus();
+    };
+    const list = $("#membersList");
+    if (list) {
+      list.addEventListener("input", (e) => {
+        const row = e.target.closest(".row");
+        if (row && e.target.matches("input")) members[Number(row.dataset.idx)] = e.target.value;
+      });
+      list.addEventListener("click", (e) => {
+        const rm = e.target.closest(".rm");
+        if (!rm) return;
+        const idx = Number(rm.closest(".row").dataset.idx);
+        members.splice(idx, 1);
+        renderMembers();
+      });
+    }
+  })();
 
   $("#shootForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -152,15 +245,35 @@
   // ---------------------------------------------------------------- //
   // แสดงผล
   // ---------------------------------------------------------------- //
+  const MODE_LABEL = { solo: "ร้องเดี่ยว", duet: "คู่ดูเอต", group: "ร้องกลุ่ม" };
+  const MODE_ICON = { solo: "🎤", duet: "👥", group: "🎶" };
+
+  function singersLine(it) {
+    const names = it.singers || [];
+    if (names.length <= 1) return "";
+    return `<div class="st-singers">${names.map((n) => `<span>${esc(n)}</span>`).join("")}</div>`;
+  }
+
   function songRow(it, extra, num) {
-    return `<div class="song ${it.mine ? "mine" : ""}">
+    const mode = it.mode || "solo";
+    return `<div class="song ${it.mine ? "mine" : ""}" data-item-id="${esc(it.id)}">
       ${num !== undefined && num !== "" ? `<div class="num">${num}</div>` : ""}
       <img src="${esc(it.thumb)}" alt="" loading="lazy">
       <div class="meta"><div class="title">${esc(it.title)}</div>
         <div class="sub">${it.mine ? '<span class="by">ของคุณ</span><span class="sep"></span>' : ""}${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div>
-        ${it.nickname ? `<div class="sub by">${window.t("เพิ่มโดย:")} <bdi translate="no">${esc(it.nickname)}</bdi></div>` : ""}
+        ${it.nickname ? `<div class="sub by">${MODE_ICON[mode] || "🎤"} <bdi translate="no">${esc(it.avatar || "🎤")} ${esc(it.nickname)}</bdi>${mode !== "solo" ? `<span class="st-pos-badge">${MODE_LABEL[mode] || ""}</span>` : ""}</div>` : ""}
+        ${singersLine(it)}
       </div>
       ${extra || ""}</div>`;
+  }
+
+  /* Vote pill for a waiting queue item (hidden when voting is off). */
+  function voteButton(it) {
+    if (!S || !S.party || !S.party.settings || S.party.settings.voting === false) return "";
+    const votes = (S.queueVotes || {})[it.id] || 0;
+    const on = (S.voted || []).includes(it.id);
+    return `<button type="button" class="st-vote ${on ? "on" : ""}" data-vote="${esc(it.id)}" aria-pressed="${on}" aria-label="โหวตเพลงนี้">
+      👍 <span>${votes}</span></button>`;
   }
 
   let lastSkipSeen = 0;
@@ -266,9 +379,49 @@
             i + 1
           )).join("")
       : '<div class="empty muted">คิวว่าง</div>';
+    // vote pills are injected after the queue markup (keeps the row HTML simple)
+    if (S.queue.length) {
+      const rows = $("#queue").querySelectorAll(".song[data-item-id]");
+      S.queue.forEach((it, i) => {
+        const row = rows[i];
+        if (!row) return;
+        const html = voteButton(it);
+        if (!html) return;
+        let tools = row.querySelector(".tools");
+        if (!tools) {
+          tools = document.createElement("div");
+          tools.className = "tools";
+          row.appendChild(tools);
+        }
+        if (!tools.querySelector("[data-vote]")) tools.insertAdjacentHTML("afterbegin", html);
+        else {
+          const btn = tools.querySelector("[data-vote]");
+          const votes = (S.queueVotes || {})[it.id] || 0;
+          const on = (S.voted || []).includes(it.id);
+          btn.classList.toggle("on", on);
+          btn.setAttribute("aria-pressed", String(on));
+          const span = btn.querySelector("span");
+          if (span) span.textContent = String(votes);
+        }
+      });
+    }
+    const voteRow = $("#voteSummary");
+    if (voteRow && S.party && S.party.topVoted && S.party.topVoted.length) {
+      voteRow.innerHTML = S.party.topVoted.map((t) => `<span class="st-pill purple">👍 ${esc(t.title)} · ${t.votes}</span>`).join(" ");
+    }
+    updateReactBar();
     if (window.translatePage) window.translatePage();
     updateRoomBtn();
     tick();
+  }
+
+  /* ---- reactions: enable/disable bar based on room settings ---- */
+  function updateReactBar() {
+    const bar = $("#reactBar");
+    if (!bar) return;
+    const enabled = !!(S && S.party && S.party.settings && S.party.settings.reactions !== false);
+    bar.classList.toggle("hidden", !enabled);
+    document.body.classList.toggle("has-react-bar", enabled && !$("#guest").classList.contains("hidden"));
   }
 
   function tick() {
@@ -285,10 +438,38 @@
   }
   setInterval(tick, 1000);
 
+  // reaction buttons (optimistic local feedback, server is the source of truth)
+  const reactBar = $("#reactBar");
+  if (reactBar) {
+    reactBar.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-react]");
+      if (!btn) return;
+      const kind = btn.dataset.react;
+      const emoji = (window.WMParty && window.WMParty.REACTION_EMOJI[kind]) || "✨";
+      // small floating feedback on the phone itself
+      const pop = document.createElement("span");
+      pop.textContent = emoji;
+      pop.style.cssText = "position:fixed;left:50%;bottom:110px;font-size:40px;pointer-events:none;z-index:70;animation:st-float-up 1.4s ease-out forwards;transform:translateX(-50%)";
+      document.body.appendChild(pop);
+      setTimeout(() => pop.remove(), 1500);
+      btn.animate?.([{ transform: "scale(0.8)" }, { transform: "scale(1.08)" }, { transform: "scale(1)" }], { duration: 220 });
+      try {
+        await api("/wm/party/reaction", { room: ROOM, kind });
+      } catch (err) {
+        if (err.code !== "reaction_rate_limited") toast(err.message, "err");
+      }
+    });
+  }
+
   document.body.addEventListener("click", async (e) => {
     const rm = e.target.closest("[data-remove]"), sk = e.target.closest("[data-skip]");
     const mv = e.target.closest("[data-move]"), c = e.target.closest("[data-cmd]"), ad = e.target.closest("[data-admin]");
+    const vt = e.target.closest("[data-vote]");
     try {
+      if (vt) {
+        await api("/wm/party/vote", { room: ROOM, id: vt.dataset.vote });
+        return;
+      }
       if (mv) await api("/wm/host/move", { room: ROOM, role: "admin", id: mv.dataset.id, to: mv.dataset.move });
       if (c) await cmd({ action: c.dataset.cmd });
       if (ad && ad.dataset.admin === "skip" && S && S.now) {
@@ -549,6 +730,9 @@
   // หน้าเข้าห้องและหน้าสำรอง (ชื่อห้องผิด / ห้องถูกปิด)
   // ---------------------------------------------------------------- //
   function hideGuest() {
+    if (miniCountdownStop) { miniCountdownStop(); miniCountdownStop = null; }
+    if (reactBar) reactBar.classList.add("hidden");
+    document.body.classList.remove("has-react-bar");
     closeSongLimitDialog();
     window.cancelRoomConfirmation();
     stopRoomStream();
@@ -613,7 +797,9 @@
     $("#accessError").textContent = "";
     try {
       const credential = invite ? { invite } : { pin: $("#joinPin").value.trim() };
-      await api("/wm/guest/join", { room: ROOM, nickname: $("#joinNickname").value.trim(), ...credential });
+      await api("/wm/guest/join", {
+        room: ROOM, nickname: $("#joinNickname").value.trim(), avatar: chosenAvatar, ...credential,
+      });
       await enterRoom(true);
     } catch (err) {
       if (err.code === "invalid_invite") {
@@ -713,17 +899,29 @@
     if (!state?.nickname) return showAccess(afterJoin ? "เบราว์เซอร์ไม่สามารถจดจำการเข้าห้องได้" : "");
     if (closed) return;
     nickname = state.nickname;
+    avatar = state.avatar || "🎤";
     S = state;
     clearInvite();
     $("#joinPin").value = "";
     store.set("wm.lastRoom", ROOM);
-    document.title = "WaterMusic";
+    document.title = "SING TOGETHER 2027";
     $("#landing").classList.add("hidden");
     $("#guest").classList.remove("hidden");
     $("#hostBtn").classList.remove("hidden");
     $("#adminBtn").classList.remove("hidden");
     setAdmin(state.admin);
+    startMiniCountdown();
     if (!closed && nickname) connect();
+  }
+
+  /* compact countdown chip in the guest header (real Bangkok time) */
+  let miniCountdownStop = null;
+  function startMiniCountdown() {
+    const txt = $("#miniCdText");
+    if (!txt || !P || miniCountdownStop) return;
+    miniCountdownStop = P.bindCountdown({
+      onTick(st) { txt.textContent = P.countdownText(st); },
+    });
   }
 
   enterRoom();

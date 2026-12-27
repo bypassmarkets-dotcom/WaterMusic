@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+rooms.json
+lyrics.json
+rooms.json.*
+*.key
+.env
+.dev.vars
+.DS_Store
+backups/
+logs/
+*.log

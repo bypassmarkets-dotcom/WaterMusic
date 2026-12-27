@@ -4,9 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#04122f">
-  <title>WaterMusic</title>
+  <title>SING TOGETHER 2027</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Thai:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/party.css">
 </head>
 <body>
 
@@ -38,7 +42,7 @@
 <section id="guest" class="hidden">
   <div class="wrap">
     <header class="top">
-      <div class="brand">Water<b>Music</b></div>
+      <div class="brand">SING<b> TOGETHER</b></div>
       <div class="roomgroup">
         <div class="langsw inline" id="roomSw">
           <button class="langbtn" type="button" id="roomBtn" aria-expanded="false" aria-controls="roomMenu"><span id="roomNameLbl" translate="no"></span><svg class="ic chev" viewBox="0 0 24 24"><path d="M6 9.5l6 6 6-6"/></svg></button>
@@ -89,7 +93,20 @@
       </div>
     </header>
 
+    <div class="st-mini-count" id="miniCountdown" aria-label="นับถอยหลังปีใหม่">
+      <span aria-hidden="true">🎆</span><span id="miniCdText">—</span>
+    </div>
     <div class="shoot">
+      <div class="st-mode-row" id="modeRow" role="group" aria-label="รูปแบบการร้อง">
+        <button type="button" class="st-mode-opt" data-mode="solo" aria-pressed="true">🎤 ร้องเดี่ยว<small>คนเดียว</small></button>
+        <button type="button" class="st-mode-opt" data-mode="duet" aria-pressed="false">👥 คู่ดูเอต<small>2 คน</small></button>
+        <button type="button" class="st-mode-opt" data-mode="group" aria-pressed="false">🎶 ร้องกลุ่ม<small>3 คนขึ้นไป</small></button>
+      </div>
+      <div class="st-members" id="membersBox" hidden>
+        <div class="muted" style="font-size:0.82rem" id="membersHint">ใส่ชื่อเพื่อนร่วมร้อง</div>
+        <div id="membersList"></div>
+        <button type="button" class="btn small ghost" id="addMemberBtn">＋ เพิ่มชื่อเพื่อน</button>
+      </div>
       <form id="shootForm" autocomplete="off">
         <input id="q" placeholder="วางลิงก์ YouTube หรือพิมพ์ชื่อเพลง" enterkeyhint="send">
         <button class="btn" id="shootBtn"><svg class="ic"><use href="#i-plus"></use></svg>เพิ่ม</button>
@@ -136,6 +153,7 @@
       </div>
     </div>
 
+    <div id="voteSummary" class="admin-row" style="gap:6px;flex-wrap:wrap;margin:4px 0 2px" aria-label="อันดับโหวต"></div>
     <h2 class="sec"><span>กำลังเล่นบนจอใหญ่</span><span id="guests"></span></h2>
     <div id="now"></div>
 
@@ -158,6 +176,8 @@
     <form class="room-form access-form hidden" id="accessForm" autocomplete="off">
       <label for="joinNickname">ชื่อเล่น</label>
       <input id="joinNickname" maxlength="24" required>
+      <div class="muted" style="font-size:0.82rem">เลือกอวาตาร์</div>
+      <div class="st-avatar-grid" id="avatarGrid" role="group" aria-label="เลือกอวาตาร์"></div>
       <label id="pinField">รหัสเข้าห้อง
         <input id="joinPin" inputmode="numeric" minlength="6" maxlength="6" pattern="[0-9]{6}" required>
       </label>
@@ -175,8 +195,16 @@
 
 <button class="corner right hidden" id="hostBtn"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
 
+<div class="st-react-bar hidden" id="reactBar" role="group" aria-label="ส่งรีแอ็กชัน">
+  <button type="button" data-react="clap" aria-label="ปรบมือ">👏</button>
+  <button type="button" data-react="heart" aria-label="หัวใจ">❤️</button>
+  <button type="button" data-react="fire" aria-label="ไฟ">🔥</button>
+  <button type="button" data-react="firework" aria-label="ดอกไม้ไฟ">🎆</button>
+  <button type="button" data-react="confetti" aria-label="คอนเฟตตี">🎉</button>
+</div>
 <script src="/i18n.js"></script>
 <script src="/song-limit.js"></script>
-  <script src="/guest.js"></script>
+<script src="/party.js"></script>
+<script src="/guest.js"></script>
 </body>
 </html>

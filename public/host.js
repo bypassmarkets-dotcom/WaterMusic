@@ -17,6 +17,26 @@
   let volume = parseInt(store.get("wm.vol") || "100", 10) || 100;
   let lastNowId = null, lastCmdSeq = null;
 
+  // ---- SING TOGETHER 2027 additions (karaoke lyrics, party FX, countdown) ----
+  const P = window.WMParty;
+  const K = window.WMKaraoke;
+  let lyricSize = parseInt(store.get("wm.lyricSize") || "46", 10) || 46;
+  let lyricsFor = null;          // videoId the lyric engine currently shows
+  let lyricsLines = [];
+  let lyricsOffset = 0;
+  let lyricsRefresh = 0;         // token to ignore stale fetches
+  let lastReactionId = "";
+  let lastDrawId = "";
+  let lastPhase = "";
+  let stageMode = store.get("wm.stageMode") === "1";
+  let fx = null;
+  let lyricEngine = null;
+  let countdownStop = null;
+
+  const MODE_LABEL = { solo: "ร้องเดี่ยว", duet: "คู่ดูเอต", group: "ร้องกลุ่ม" };
+  const MODE_ICON = { solo: "🎤", duet: "👥", group: "🎶" };
+
+
   const joinUrl = () => location.origin + "/r/" + encodeURIComponent(ROOM);
   // ชื่อห้อง case-sensitive: เก็บตามที่พิมพ์ (ตัดเฉพาะยาวเกิน 40)
   const cleanName = (v) => (v || "").trim().slice(0, 40);
@@ -287,6 +307,13 @@
     $("#dur").textContent = "0:00";
     clearTimeout(banner._t);
     lastNowId = null;
+    lyricsFor = null; lyricsLines = []; lyricsOffset = 0;
+    if (lyricEngine) lyricEngine.reset();
+    const lyrLayer = $("#lyricsLayer");
+    if (lyrLayer) { lyrLayer.hidden = true; lyrLayer.innerHTML = ""; }
+    if (countdownStop) { countdownStop(); countdownStop = null; }
+    if (fx) fx.clear();
+    lastReactionId = ""; lastDrawId = ""; lastReactionIdSeeded = false; drawSeeded = false;
     $("#banner").classList.add("hidden");
     ["#qrBig", "#qrSmall"].forEach((sel) => {
       const el = $(sel);
@@ -335,13 +362,21 @@
   // ---------------------------------------------------------------- //
   // แสดงผล
   // ---------------------------------------------------------------- //
+  function singersHtml(it) {
+    const names = it.singers || [];
+    if (!names.length) return "";
+    return `<div class="st-singers">${names.map((n) => `<span>${esc(n)}</span>`).join("")}</div>`;
+  }
+
   function songRow(it, extra, num) {
+    const mode = it.mode || "solo";
     return `<div class="song">
       ${num !== undefined && num !== "" ? `<div class="num">${num}</div>` : ""}
       <img src="${esc(it.thumb)}" alt="" loading="lazy">
       <div class="meta"><div class="title">${esc(it.title)}</div>
         <div class="sub">${esc(it.author)}${it.duration != null ? '<span class="sep"></span>' + fmt(it.duration) : ""}</div>
-        ${it.nickname ? `<div class="sub by">${window.t("เพิ่มโดย:")} <bdi translate="no">${esc(it.nickname)}</bdi></div>` : ""}
+        ${it.nickname ? `<div class="sub by">${MODE_ICON[mode] || "🎤"} <bdi translate="no">${esc(it.avatar || "🎤")} ${esc(it.nickname)}</bdi>${mode !== "solo" ? `<span class="st-pos-badge">${MODE_LABEL[mode] || ""}</span>` : ""}</div>` : ""}
+        ${singersHtml(it)}
       </div>
       ${extra || ""}</div>`;
   }
@@ -387,10 +422,36 @@
       if (now) banner("กำลังเล่น", now.title || "");
       else dismissBanner();
     }
+    // load shared lyrics whenever the song (videoId) changes, including after edits
+    loadLyricsFor(now || null);
+
+    renderSingerCard();
+
+    // party: reactions (new ones only), draws (new announcement), leaderboard
+    handlePartyState();
 
     if (window.translatePage) window.translatePage();
     syncStageToQrFrame();
     tick();
+  }
+
+  /* ---- singer card + mode label on big screen ---- */
+  function renderSingerCard() {
+    const card = $("#singerCard");
+    if (!card) return;
+    const now = S && S.now;
+    card.classList.toggle("hidden", !now);
+    if (!now) return;
+    const avatar = $("#singerAvatar");
+    if (avatar) avatar.textContent = now.avatar || "🎤";
+    const mode = now.mode || "solo";
+    const name = $("#singerName");
+    if (name) name.textContent = now.nickname || "—";
+    const md = $("#singerMode");
+    if (md) md.textContent = (MODE_ICON[mode] || "🎤") + " " + (MODE_LABEL[mode] || MODE_LABEL.solo);
+    const sg = $("#singerGroup");
+    const members = now.members || [];
+    if (sg) sg.textContent = members.length ? "กับ " + members.join(", ") : "";
   }
 
   function banner(t, b) {
@@ -433,6 +494,140 @@
     $("#prog").style.width = dur ? Math.min(100, (pos / dur) * 100) + "%" : "0";
     $("#pos").textContent = fmt(pos);
     $("#dur").textContent = fmt(dur);
+    updateLyrics(pos * 1000);
+    lastTickPos = pos;
+  }
+  let lastTickPos = 0;
+
+  /* ---- karaoke lyric layer ------------------------------------------------- */
+  function updateLyrics(posMs) {
+    const layer = $("#lyricsLayer");
+    if (!layer) return;
+    if (!S || !S.now) { layer.hidden = true; return; }
+    if (!lyricEngine) {
+      lyricEngine = K.create({
+        layer,
+        getLines: () => lyricsLines,
+        getOffset: () => lyricsOffset,
+      });
+    }
+    if (!lyricsLines.length) {
+      layer.hidden = true;   // no lyrics: don't promise synchronized lyrics
+      return;
+    }
+    layer.hidden = false;
+    layer.style.setProperty("--lyr-size", lyricSize + "px");
+    lyricEngine.update(posMs);
+  }
+
+  function loadLyricsFor(nowItem) {
+    const layer = $("#lyricsLayer");
+    const videoId = nowItem ? nowItem.videoId : null;
+    if (videoId === lyricsFor) return;
+    lyricsFor = videoId;
+    lyricsLines = [];
+    lyricsOffset = 0;
+    if (lyricEngine) lyricEngine.reset();
+    if (layer) {
+      layer.hidden = true;
+      layer.innerHTML = "";
+      layer.style.setProperty("--lyr-size", lyricSize + "px");
+    }
+    if (!videoId) return;
+    const token = ++lyricsRefresh;
+    fetch("/wm/lyrics?room=" + encodeURIComponent(ROOM) + "&videoId=" + encodeURIComponent(videoId))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (token !== lyricsRefresh || lyricsFor !== videoId) return;
+        const rec = data && data.lyrics;
+        if (!rec || !rec.lines || !rec.lines.length) return;
+        lyricsLines = rec.lines;
+        lyricsOffset = Number(rec.offsetMs || 0);
+        if (lyricEngine) lyricEngine.reset();
+        updateLyrics(Math.max(0, lastTickPos) * 1000);
+      })
+      .catch(() => {});
+  }
+
+  /* ---- party FX: reactions, lucky draw / random singer / random song ---- */
+  function handlePartyState() {
+    const party = S.party || {};
+    const reactions = party.reactions || [];
+    if (reactions.length) {
+      const last = reactions[reactions.length - 1];
+      if (last.id !== lastReactionId) {
+        const fresh = reactions.filter((r) => r.id > lastReactionId);
+        lastReactionId = last.id;
+        if (!lastReactionIdSeeded) {
+          lastReactionIdSeeded = true;   // don't replay old reactions on first state
+        } else {
+          (fresh.length ? fresh : [last]).slice(-6).forEach((ev, i) => {
+            setTimeout(() => P && P.playReaction(fx, ev), i * 90);
+            showReactionChip(ev);
+          });
+        }
+      }
+    }
+    const draw = S.draw;
+    if (draw && draw.id !== lastDrawId) {
+      lastDrawId = draw.id;
+      if (!drawSeeded) {
+        drawSeeded = true;
+      } else {
+        announceDraw(draw);
+      }
+    }
+    renderLeaderboard(party.leaderboard || []);
+  }
+  let lastReactionIdSeeded = false;
+  let drawSeeded = false;
+
+  function showReactionChip(ev) {
+    const feed = $("#reactionFeed");
+    if (!feed) return;
+    const chip = document.createElement("div");
+    chip.className = "st-reaction-chip";
+    chip.innerHTML = `<span>${esc(ev.emoji || "✨")}</span><span translate="no"></span>`;
+    chip.lastChild.textContent = ev.nickname || "";
+    feed.appendChild(chip);
+    while (feed.children.length > 5) feed.removeChild(feed.firstChild);
+    setTimeout(() => chip.remove(), 3200);
+  }
+
+  function announceDraw(draw) {
+    const box = $("#announce");
+    if (!box) return;
+    let lead = "", who = "", song = "";
+    if (draw.kind === "lucky_draw" && draw.winner) {
+      lead = "🎁 ผู้โชคดี";
+      who = (draw.winner.avatar || "🎤") + " " + (draw.winner.nickname || "");
+      song = "";
+      P && P.celebrate(fx);
+    } else if (draw.kind === "random_singer" && draw.singer) {
+      lead = "🎲 นักร้องสุ่ม";
+      who = (draw.singer.avatar || "🎤") + " " + (draw.singer.nickname || "");
+    } else if (draw.kind === "random_song" && draw.item) {
+      lead = "🎲 เพลงสุ่มขึ้นคิวก่อน";
+      who = (draw.item.avatar || "🎤") + " " + (draw.item.nickname || "");
+      song = draw.item.title || "";
+    }
+    $("#announceLead").textContent = lead;
+    $("#announceWho").textContent = who;
+    $("#announceSong").textContent = song;
+    box.hidden = false;
+    clearTimeout(announceDraw._t);
+    announceDraw._t = setTimeout(() => { box.hidden = true; }, 4200);
+  }
+
+  function renderLeaderboard(rows) {
+    const el = $("#leaderboard");
+    if (!el) return;
+    if (!rows.length) { el.innerHTML = '<span class="muted">ยังไม่มีคะแนน</span>'; return; }
+    el.innerHTML = rows.slice(0, 6).map((r, i) =>
+      `<div class="admin-item"><div class="meta"><div class="t">${i === 0 ? "🥇" : i === 1 ? "🥈" : i === 2 ? "🥉" : (i + 1) + "."} ${esc(r.avatar || "🎤")} ${esc(r.nickname)}</div>
+        <div class="s">ร้อง ${r.songs} เพลง${r.reactions ? " · รีแอ็กชัน " + r.reactions : ""}</div></div>
+        <span class="st-pill gold">${r.score} คะแนน</span></div>`
+    ).join("");
   }
   setInterval(tick, 1000);
 
@@ -1129,6 +1324,50 @@
     } catch (_) {}
   });
 
+  // ---- SING TOGETHER 2027: stage mode, lyric size, random song, lucky draw ----
+  function applyStageMode() {
+    document.body.classList.toggle("stage-mode", stageMode);
+    store.set("wm.stageMode", stageMode ? "1" : "0");
+    const label = $("#cStageLabel");
+    if (label) label.textContent = window.t(stageMode ? "ออกจากโหมดเวที" : "โหมดเวที");
+    syncStageToQrFrame();
+  }
+  if ($("#cStage")) $("#cStage").onclick = () => {
+    stageMode = !stageMode;
+    applyStageMode();
+    toast(stageMode ? "โหมดเวที: ซ่อนปุ่มและคิว" : "ออกจากโหมดเวทีแล้ว", "ok");
+  };
+
+  function applyLyricSize() {
+    lyricSize = Math.max(24, Math.min(88, lyricSize));
+    store.set("wm.lyricSize", String(lyricSize));
+    const layer = $("#lyricsLayer");
+    if (layer) layer.style.setProperty("--lyr-size", lyricSize + "px");
+    const lbl = $("#cLyricSizeLabel");
+    if (lbl) lbl.textContent = String(lyricSize);
+  }
+  if ($("#cLyricSize")) $("#cLyricSize").onclick = () => {
+    // cycle: 36 → 46 → 56 → 68 → 80 → 36
+    const sizes = [36, 46, 56, 68, 80];
+    const idx = sizes.indexOf(lyricSize);
+    lyricSize = sizes[(idx + 1) % sizes.length] || 46;
+    applyLyricSize();
+    toast("ขนาดตัวอักษรเนื้อเพลง " + lyricSize + "px", "ok");
+  };
+  applyLyricSize();
+
+  if ($("#cRandomSong")) $("#cRandomSong").onclick = async () => {
+    try {
+      await post("/wm/party/random-song");
+      toast("สุ่มเพลงขึ้นคิวก่อนแล้ว", "ok");
+    } catch (_) {}
+  };
+  if ($("#cLucky")) $("#cLucky").onclick = async () => {
+    try {
+      await post("/wm/party/lucky-draw");
+    } catch (_) {}
+  };
+
   // เปิดจอค้างอัตโนมัติขณะที่จอใหญ่ของห้องอยู่เบื้องหน้า
   let screenWakeLockRequest = null;
 
@@ -1197,13 +1436,51 @@
     if (kb) kb.textContent = ROOM;
     const ks = $("#keySmall");
     if (ks) ks.textContent = ROOM;
-    document.title = "WaterMusic";
+    document.title = "SING TOGETHER 2027 — " + ROOM;
+    fx = P.createFX($("#fxLayer"));
+    applyStageMode();
+    startCountdown();
     connect();
     ensurePlayer();
     syncStageToQrFrame();
     if (!isSecureContext && location.protocol !== "http:") {
       toast("เคล็ดลับ: ใช้ HTTPS เพื่อให้เล่นอัตโนมัติลื่น ๆ", "");
     }
+  }
+
+  /* midnight countdown chip on the big screen (real Asia/Bangkok time) */
+  function startCountdown() {
+    const txt = $("#tvCdText");
+    const chip = $("#tvCountdown");
+    if (!txt || !P) return;
+    if (countdownStop) countdownStop();
+    countdownStop = P.bindCountdown({
+      onTick(st) {
+        txt.textContent = P.countdownText(st);
+        if (chip) chip.classList.toggle("celebrate", st.phase === "celebration");
+      },
+      onPhase(phase, year) {
+        if (phase === "celebration") {
+          lastPhase = phase;
+          if (fx) P.celebrate(fx);
+          P.chime("newyear");
+          banner("🎉 สุขสันต์วันปีใหม่ " + year, "SING TOGETHER " + year);
+          showMidnightScreen(year);
+        }
+      },
+    });
+  }
+
+  /* full-screen New Year celebration overlay (stays until host taps or 30s) */
+  function showMidnightScreen(year) {
+    const ov = $("#midnightOv");
+    if (!ov) return;
+    $("#midnightYear").textContent = String(year);
+    ov.hidden = false;
+    if (fx) { P.celebrate(fx); setTimeout(() => fx && P.celebrate(fx), 1800); }
+    const close = () => { ov.hidden = true; ov.removeEventListener("click", close); };
+    ov.addEventListener("click", close);
+    setTimeout(close, 30000);
   }
 
   if (pathKey === "") {

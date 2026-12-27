@@ -3,10 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#04122f">
-  <title>WaterMusic</title>
+  <meta name="theme-color" content="#070b22">
+  <meta name="description" content="SING TOGETHER 2027 — คาราโอเกะปาร์ตี้ปีใหม่ เลือกเพลง ร้องเพลง และฉลองด้วยกันบนจอใหญ่">
+  <title>SING TOGETHER 2027 — New Year Karaoke &amp; Interactive Party</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Thai:wght@400;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/party.css">
 </head>
 <body>
 
@@ -14,28 +19,78 @@
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M9 21h6"/><path d="M12 17v4"/></symbol>
   <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h10"/><path d="M10 8l4 4-4 4"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M19 19h1.5"/><path d="M14 20h2"/><path d="M20 14h.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
 </defs></svg>
 
-<section id="landing">
-  <div>
-    <h1 class="brand">Water<b>Music</b></h1>
-    <p class="muted">ใส่ชื่อห้องที่ขึ้นบนจอใหญ่ หรือสแกน QR บนจอ</p>
-    <form id="joinForm" autocomplete="off">
-      <div class="keyform">
-        <input id="joinKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off" enterkeyhint="go">
-        <button class="btn"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
-      </div>
-    </form>
-  </div>
-</section>
+<div class="st-sparkles" aria-hidden="true"></div>
 
-<button class="corner right" id="hostBtn" type="button" aria-expanded="false" aria-controls="hostForm"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
+<main class="st-landing" id="landing">
+
+  <header class="st-hero">
+    <span class="st-kicker"><svg class="ic" width="16" height="16" aria-hidden="true"><use href="#i-mic"></use></svg> New Year Karaoke &amp; Interactive Party</span>
+    <h1 class="st-title">SING TOGETHER <span class="year" id="heroYear">2027</span></h1>
+    <p class="st-subtitle">คาราโอเกะปาร์ตี้ปีใหม่แบบร่วมมือ — ทุกคนใช้มือถือเลือกเพลง เข้าคิวนักร้อง แล้วร้องด้วยกันบนจอใหญ่</p>
+
+    <div class="st-countdown" id="countdown" role="timer" aria-live="off" aria-label="นับถอยหลังสู่ปีใหม่ เวลากรุงเทพฯ">
+      <div class="st-count"><b id="cdDays">0</b><span>วัน</span></div>
+      <div class="st-count"><b id="cdHours">00</b><span>ชั่วโมง</span></div>
+      <div class="st-count"><b id="cdMinutes">00</b><span>นาที</span></div>
+      <div class="st-count" id="cdSecondsBox"><b id="cdSeconds">00</b><span>วินาที</span></div>
+    </div>
+    <div class="st-count-sub">นับถอยหลังสู่ <b id="cdTarget">1 ม.ค. 2027 · 00:00</b> (เวลาไทย · Asia/Bangkok) — <span id="cdClock">--:--</span></div>
+  </header>
+
+  <section class="st-actions" aria-label="เริ่มใช้งาน">
+    <article class="st-card">
+      <h2><svg class="ic" aria-hidden="true"><use href="#i-monitor"></use></svg> สร้างห้องปาร์ตี้</h2>
+      <p>เปิดจอใหญ่ (ทีวี / แล็ปท็อป) ตั้งชื่อห้องและรหัสผ่าน แล้วให้ทุกคนสแกน QR เข้าร่วม</p>
+      <form id="createForm" autocomplete="off">
+        <input id="createKey" placeholder="ชื่อห้อง เช่น ปาร์ตี้ปีใหม่" maxlength="40" autocapitalize="off" autocorrect="off" required>
+        <button class="btn" type="submit"><svg class="ic"><use href="#i-plus"></use></svg>สร้างห้อง / เปิดจอใหญ่</button>
+      </form>
+    </article>
+
+    <article class="st-card">
+      <h2><svg class="ic" aria-hidden="true"><use href="#i-enter"></use></svg> เข้าห้องที่มีอยู่</h2>
+      <p>ใส่ชื่อห้องที่ขึ้นบนจอใหญ่ หรือสแกน QR จากจอใหญ่เพื่อเข้าห้องทันที</p>
+      <form id="joinForm" autocomplete="off">
+        <input id="joinKey" placeholder="ชื่อห้อง" maxlength="40" autocapitalize="off" autocorrect="off" enterkeyhint="go" required>
+        <button class="btn" type="submit"><svg class="ic"><use href="#i-enter"></use></svg>เข้าห้อง</button>
+      </form>
+    </article>
+
+    <article class="st-card">
+      <h2><svg class="ic" aria-hidden="true"><use href="#i-qr"></use></svg> สแกน QR Code</h2>
+      <p>ใช้กล้องมือถือสแกน QR บนจอใหญ่ แล้วเปิดลิงก์เพื่อเข้าห้องได้เลย (ต้องเป็นห้องที่เปิดอยู่)</p>
+      <button class="btn" type="button" id="scanBtn"><svg class="ic"><use href="#i-qr"></use></svg>วิธีสแกน QR</button>
+    </article>
+  </section>
+
+  <section class="st-howto" aria-labelledby="howtoTitle">
+    <h2 id="howtoTitle">วิธีใช้งาน</h2>
+    <ol class="st-steps">
+      <li><b>เปิดจอใหญ่</b>สร้างห้องด้วยชื่อห้อง + รหัสผ่าน ระบบจะแสดง QR และรหัสเข้าห้อง 6 หลัก</li>
+      <li><b>ทุกคนเข้าห้อง</b>สแกน QR หรือพิมพ์ชื่อห้อง ตั้งชื่อเล่น เลือกอวาตาร์ แล้วใส่รหัส</li>
+      <li><b>เลือกเพลง</b>ค้นหาเพลง YouTube หรือวางลิงก์ เลือกร้องเดี่ยว / คู่ดูเอต / กลุ่ม</li>
+      <li><b>ร้องและฉลอง</b>จอใหญ่เล่นเพลงพร้อมเนื้อเพลงซิงก์ ส่งรีแอ็กชัน โหวตเพลง และลุ้นรางวัล</li>
+    </ol>
+  </section>
+
+  <footer class="st-footer">
+    <p>SING TOGETHER 2027 · สร้างจาก WaterMusic (GPL-3.0-or-later) · <a href="/host/">จอใหญ่ / Host</a></p>
+  </footer>
+</main>
+
+<button class="corner right hidden" id="hostBtn" type="button" aria-expanded="false" aria-controls="hostForm"><svg class="ic"><use href="#i-monitor"></use></svg> จอใหญ่</button>
 <form class="miniForm right menu-motion" id="hostForm" autocomplete="off" inert>
   <input id="hostKey" placeholder="ชื่อห้อง" autocapitalize="off" autocorrect="off">
   <button class="btn small" title="สร้างห้อง" aria-label="สร้างห้อง"><svg class="ic"><use href="#i-plus"></use></svg>สร้าง</button>
 </form>
 
 <script src="/i18n.js"></script>
-  <script src="/landing.js"></script>
+<script src="/party.js"></script>
+<script src="/landing.js"></script>
 </body>
 </html>

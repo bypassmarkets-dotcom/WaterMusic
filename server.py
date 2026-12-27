@@ -36,9 +36,20 @@ import qrcode
 import qrcode.image.svg
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend import countdown as countdown_engine
+from backend import lyrics as lyric_engine
+from backend import party as party_engine
+from backend import queue as queue_engine
+
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
 ROOMS_FILE = BASE_DIR / "rooms.json"
+LYRICS_FILE = BASE_DIR / "lyrics.json"
+LYRICS_FORMAT = b"WaterMusic encrypted lyrics v1\n"
+
+# Selectable party avatars (emoji).  Guests pick one when joining.
+AVATARS = ["🎤", "🎸", "🎧", "🌟", "🔥", "😎", "🦄", "🐱", "🐶", "🍀", "👑", "💫"]
+DEFAULT_AVATAR = AVATARS[0]
 
 
 def _watermusic_env(name: str, default: str = "") -> str:
@@ -162,6 +173,13 @@ def guest_nickname(body: dict) -> str:
     return nickname
 
 
+def guest_avatar(value) -> str:
+    """Pick one of the selectable party avatars (falls back to the default)."""
+    if isinstance(value, str) and value in AVATARS:
+        return value
+    return DEFAULT_AVATAR
+
+
 RATE_HITS: dict = {}
 RATE_LOCK = threading.Lock()
 RATE_WINDOW = 40.0
@@ -220,7 +238,16 @@ def new_room(key: str, password: dict) -> dict:
         "host_expires_at": 0.0,
         "host_seen": time.time(),
         "queue": [],
+        "history": [],           # finished singer requests (completed / skipped / cancelled)
         "now": None,
+        "votes": {},             # queue item id -> [guest id] (song voting)
+        "reactions": [],         # recent party reactions (applause, hearts, fireworks…)
+        "reactionTimes": {},     # guest id -> [timestamps] (rate limit)
+        "reactionTotals": {},    # guest id -> total reactions (leaderboard)
+        "luckyWinners": [],      # lucky-draw winners in the current round
+        "party": party_engine.default_settings(),
+        "draw": None,            # latest random-singer / lucky-draw announcement
+        "lyrics_rev": 0,         # bumped whenever shared lyrics change
         "playing": False,
         "pos": 0.0,
         "at": time.time(),
@@ -342,26 +369,43 @@ def decorated(item: dict, viewer: str) -> dict:
         "art": item.get("art") or item["thumb"],
         "duration": item["duration"],
         "nickname": item.get("nickname", ""),
+        "avatar": item.get("avatar") or DEFAULT_AVATAR,
+        "mode": item.get("mode", "solo"),
+        "members": list(item.get("members") or []),
+        "singers": queue_engine.singers_of(item),
+        "status": item.get("status", "waiting"),
+        "requestedAt": item.get("requestedAt") or item.get("at"),
         "mine": bool(viewer) and item.get("by") == viewer,
     }
 
 
 def queued_by(room: dict, viewer: str) -> int:
-    return sum(1 for item in room["queue"] if item.get("by") == viewer)
+    return queue_engine.queued_by(room, viewer)
 
 
 def public_state(room: dict, guest: dict | None = None) -> dict:
     viewer = guest["id"] if guest else ""
     queue = [decorated(i, viewer) for i in room["queue"]]
+    votes = room.get("votes") or {}
+    now = decorated(room["now"], viewer) if room["now"] else None
+    queue_votes = {i["id"]: len(votes.get(i["id"]) or []) for i in queue if votes.get(i["id"])}
+    voted = sorted(item_id for item_id, voters in votes.items() if viewer and viewer in (voters or []))
     return {
         "room": room["key"],
         "closed": room["closed"],
         "guests": guests_online(room),
         "hostActive": host_active(room),
         "nickname": guest["nickname"] if guest else "",
-        "now": decorated(room["now"], viewer) if room["now"] else None,
+        "avatar": (guest.get("avatar") or DEFAULT_AVATAR) if guest else "",
+        "now": now,
         "queue": queue,
         "mine": queued_by(room, viewer),
+        "queueVotes": queue_votes,
+        "voted": voted,
+        "party": party_engine.public_party(room),
+        "draw": room.get("draw"),
+        "lyricsRev": room.get("lyrics_rev", 0),
+        "countdown": countdown_engine.payload(),
         "playback": {
             "playing": effective_playing(room),
             "requestedPlaying": room["playing"],
@@ -377,6 +421,77 @@ def public_state(room: dict, guest: dict | None = None) -> dict:
         "fullscreen": bool(room.get("fullscreen", False)),
         "seq": room["seq"],
     }
+
+
+# ---- shared lyrics store (encrypted, server-side) ------------------------- #
+
+LYRICS: dict = {}
+LYRICS_LOCK = threading.Lock()
+
+
+def lyrics_get(video_id: str) -> dict | None:
+    with LYRICS_LOCK:
+        record = LYRICS.get(video_id)
+        return json.loads(json.dumps(record)) if record else None
+
+
+def lyrics_put(record: dict) -> None:
+    with LYRICS_LOCK:
+        LYRICS[record["videoId"]] = record
+    save_lyrics()
+
+
+def lyrics_delete(video_id: str) -> bool:
+    with LYRICS_LOCK:
+        removed = LYRICS.pop(video_id, None) is not None
+    if removed:
+        save_lyrics()
+    return removed
+
+
+def save_lyrics(*, required: bool = False) -> None:
+    try:
+        with SAVE_FILE_LOCK:
+            with LYRICS_LOCK:
+                snapshot = json.dumps(LYRICS, allow_nan=False).encode("utf-8")
+            encrypted = rooms_cipher().encrypt(snapshot)
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=LYRICS_FILE.parent, delete=False) as file:
+                    temp = Path(file.name)
+                    file.write(LYRICS_FORMAT + encrypted)
+                    file.flush()
+                    os.fsync(file.fileno())
+                temp.replace(LYRICS_FILE)
+                _sync_directory(LYRICS_FILE.parent)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        if required:
+            raise
+        traceback.print_exc()
+
+
+def load_lyrics() -> None:
+    try:
+        raw = LYRICS_FILE.read_bytes()
+    except FileNotFoundError:
+        return
+    if not raw.startswith(LYRICS_FORMAT):
+        raise RuntimeError(f"Unable to read lyric store at {LYRICS_FILE}; the file was left untouched.")
+    try:
+        data = json.loads(rooms_cipher().decrypt(raw[len(LYRICS_FORMAT):]))
+        if not isinstance(data, dict):
+            raise ValueError("expected a lyric map")
+    except (InvalidToken, OSError, ValueError):
+        raise RuntimeError(f"Unable to read lyric store at {LYRICS_FILE}; the file was left untouched.") from None
+    with LYRICS_LOCK:
+        LYRICS.clear()
+        for video_id, record in data.items():
+            if isinstance(record, dict) and VIDEO_ID_RE.fullmatch(str(video_id)):
+                record["videoId"] = video_id
+                LYRICS[video_id] = record
 
 
 # ---- persistence (cheap: rooms survive a service restart) ------------------ #
@@ -455,6 +570,20 @@ def load_rooms():
         for item in room["queue"] + ([room["now"]] if room["now"] else []):
             item["thumb"] = youtube_thumbnail(item.get("thumb"), item["videoId"])
             item["art"] = youtube_thumbnail(item.get("art") or item["thumb"], item["videoId"])
+            # Singer-queue fields added in 2.0 — old saved items get safe defaults.
+            item.setdefault("mode", "solo")
+            item.setdefault("members", [])
+            item.setdefault("avatar", DEFAULT_AVATAR)
+            item.setdefault("requestedAt", item.get("at") or time.time())
+            item.setdefault("startedAt", None)
+            item.setdefault("endedAt", None)
+            item["singers"] = queue_engine.singers_of(item)
+        if room.get("now"):
+            room["now"]["status"] = "singing"
+        for obj in room.get("queue") or []:
+            obj.setdefault("status", "waiting")
+        for guest in room.get("guest_sessions", {}).values():
+            guest.setdefault("avatar", DEFAULT_AVATAR)
         if room["closed"]:
             room["closed_at"] = room.get("closed_at") or time.time()
         ROOMS[key] = room
@@ -844,30 +973,27 @@ def metadata_worker() -> None:
             METADATA_JOBS.task_done()
 
 
-def make_item(info: dict, guest: dict | None) -> dict:
+def make_item(info: dict, guest: dict | None, mode: str = "solo", members=None) -> dict:
+    """Build a singer request item (singer queue engine)."""
     thumb = youtube_thumbnail(info.get("thumb"), info["videoId"])
-    return {
-        "id": secrets.token_urlsafe(6),
-        "videoId": info["videoId"],
-        "title": info["title"],
-        "author": info.get("author", ""),
+    safe_info = {
+        **info,
         "thumb": thumb,
         "art": youtube_thumbnail(info.get("art") or thumb, info["videoId"]),
-        "duration": info.get("duration"),
-        "by": guest["id"] if guest else "",
-        "nickname": guest["nickname"] if guest else "",
-        "at": time.time(),
     }
+    item = queue_engine.make_item(safe_info, guest, mode=mode, members=members)
+    item["at"] = time.time()  # legacy field kept for old clients / saved rooms
+    return item
 
 
-def advance(room: dict) -> None:
+def advance(room: dict, status: str | None = None) -> None:
+    """Advance to the next singer request (completed or skipped)."""
     room["play_guard_until"] = time.time() + 8
-    if room["queue"]:
-        room["now"] = room["queue"].pop(0)
+    queue_engine.advance(room, status or queue_engine.STATUS_COMPLETED)
+    if room["now"]:
         room["playing"] = True
         room["dur"] = room["now"].get("duration") or 0
     else:
-        room["now"] = None
         room["playing"] = False
         room["dur"] = 0
     room["pos"] = 0.0
@@ -878,11 +1004,17 @@ def close_room(room: dict, reason: str) -> str:
     with room["cond"]:
         if room["closed"]:
             return room["closed"]
+        if room.get("now"):
+            queue_engine.finish_current(room, queue_engine.STATUS_CANCELLED)
+        queue_engine.clear_queue(room)
         room["closed"] = reason
         room["closed_at"] = time.time()
         room["playing"] = False
         room["now"] = None
         room["queue"] = []
+        room["votes"] = {}
+        room["reactions"] = []
+        room["draw"] = None
         room["guest_invite"] = ""
         room["guest_sessions"].clear()
         room["host_token_hash"] = ""
@@ -942,10 +1074,14 @@ STATIC = {
     "/": "index.html",
     "/index.html": "index.html",
     "/style.css": "style.css",
+    "/party.css": "party.css",
     "/landing.js": "landing.js",
     "/i18n.js": "i18n.js",
     "/guest.js": "guest.js",
     "/host.js": "host.js",
+    "/karaoke.js": "karaoke.js",
+    "/party.js": "party.js",
+    "/admin.js": "admin.js",
     "/song-limit.js": "song-limit.js",
     "/favicon.svg": "favicon.svg",
 }
@@ -960,16 +1096,19 @@ CONTENT_TYPES = {
     ".png": "image/png",
 }
 
+FONT_STYLE_SOURCES = "https://fonts.googleapis.com"
+FONT_FILE_SOURCES = "https://fonts.gstatic.com"
 PAGE_CSP = "; ".join((
     "default-src 'self'",
-    "style-src 'self'",
+    f"style-src 'self' {FONT_STYLE_SOURCES}",
+    f"font-src 'self' {FONT_FILE_SOURCES}",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",
 ))
 THUMBNAIL_SOURCES = "https://*.ytimg.com https://img.youtube.com"
-GUEST_CSP = f"{PAGE_CSP}; frame-src 'none'; img-src 'self' {THUMBNAIL_SOURCES}"
+GUEST_CSP = f"{PAGE_CSP}; frame-src 'none'; img-src 'self' data: {THUMBNAIL_SOURCES}"
 HOST_CSP = "; ".join((
     PAGE_CSP,
     "script-src 'self' https://www.youtube.com/iframe_api https://www.youtube.com/s/player/ https://s.ytimg.com/yts/jsbin/",
@@ -1142,6 +1281,39 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     SEARCH_WORK.release()
 
+            if path == "/wm/participants":
+                room = get_or_die(query.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, {"role": query.get("role", "guest"),
+                                               "hostSession": query.get("hostSession", "")})
+                    participants = party_engine.online_guests(room)
+                    total = len(room.get("guest_sessions") or {})
+                return self._json(200, {"participants": participants, "total": total})
+
+            if path == "/wm/lyrics":
+                room = get_or_die(query.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    if not self._guest(room) and not self._is_host(room) and not self._is_admin(room):
+                        raise GuestJoinRequired
+                video_id = query.get("videoId", "")
+                if not VIDEO_ID_RE.fullmatch(video_id):
+                    return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
+                record = lyrics_get(video_id)
+                return self._json(200, {
+                    "lyrics": lyric_engine.public_lyrics(record),
+                    "lyricsRev": room.get("lyrics_rev", 0),
+                })
+
+            if path == "/wm/countdown":
+                return self._json(200, countdown_engine.payload())
+
+            if path == "/wm/avatars":
+                return self._json(200, {"avatars": AVATARS})
+
             if path == "/wm/room":
                 return self._room_state(get_or_die(query.get("room", "")), query.get("hostSession"))
 
@@ -1196,6 +1368,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static("guest.html")
             if path.startswith("/host/"):
                 return self._static("host.html")
+            if path.startswith("/admin/"):
+                return self._static("admin.html")
             if path.startswith("/guide/"):
                 name = path[len("/guide/") :]
                 if re.fullmatch(r"[A-Za-z0-9._-]+", name or ""):
@@ -1283,24 +1457,32 @@ class Handler(BaseHTTPRequestHandler):
                     guest, staff = self._room_participant(room, body)
                     if not room.get("accepting", True) and not staff:
                         return self._json(403, {"error": "ห้องปิดรับเพลงชั่วคราว"})
-                    if len(room["queue"]) >= MAX_QUEUE:
-                        return self._json(413, {"error": "คิวเต็มแล้ว"})
                     viewer = guest["id"] if guest else ""
-                    limit = room["song_limit"]
-                    if not staff and limit and queued_by(room, viewer) >= limit:
-                        return self._json(409, {"error": "คุณมีเพลงรอในคิวถึงลิมิตแล้ว"})
                     touch_guest(room, viewer)
-                    item = make_item(info, guest)
-                    pos = 0
-                    if room["now"] is None and host_active(room) and not room["queue"]:
-                        room["now"] = item
+                    mode = queue_engine.normalize_mode(body.get("mode"))
+                    members = body.get("members") if isinstance(body.get("members"), list) else None
+                    try:
+                        # Queue rules live in backend.queue (shared with unit tests).
+                        item = queue_engine.add_request(
+                            room, info, guest, mode=mode, members=members, staff=staff
+                        )
+                    except queue_engine.QueueError as exc:
+                        status = {
+                            "duplicate": 409, "duplicate_song": 409, "limit_reached": 409,
+                            "queue_full": 413, "forbidden": 403, "not_found": 404,
+                            "playing": 409, "invalid_members": 400,
+                        }.get(exc.code, 400)
+                        return self._json(status, {"error": str(exc), "code": exc.code})
+                    # Server-normalised thumbnails (metadata worker relies on them).
+                    item["thumb"] = youtube_thumbnail(info.get("thumb"), vid)
+                    item["art"] = youtube_thumbnail(info.get("art") or item["thumb"], vid)
+                    item["at"] = time.time()
+                    if room["now"] is item:
                         room["playing"] = True
                         room["pos"] = 0.0
                         room["at"] = time.time()
                         room["dur"] = item.get("duration") or 0
-                    else:
-                        room["queue"].append(item)
-                        pos = len(room["queue"])
+                    pos = queue_engine.position_of(room, item["id"]) or 0
                     state_item = decorated(item, viewer)
                     bump(room)
                 if not cached:
@@ -1315,13 +1497,11 @@ class Handler(BaseHTTPRequestHandler):
                 with room["cond"]:
                     guest, staff = self._room_participant(room, body)
                     item_id = body.get("id", "")
-                    idx = next((i for i, it in enumerate(room["queue"]) if it["id"] == item_id), None)
-                    if idx is None:
-                        return self._json(404, {"error": "ไม่พบเพลงนี้ในคิว"})
-                    item = room["queue"][idx]
-                    if not staff and guest["id"] != item.get("by"):
-                        return self._json(403, {"error": "ลบได้เฉพาะเพลงของตัวเองเท่านั้น"})
-                    room["queue"].pop(idx)
+                    try:
+                        queue_engine.cancel_request(room, item_id, guest, staff=staff)
+                    except queue_engine.QueueError as exc:
+                        status = {"not_found": 404, "forbidden": 403, "playing": 409}.get(exc.code, 400)
+                        return self._json(status, {"error": str(exc), "code": exc.code})
                     bump(room)
                     state = public_state(room, guest)
                 return self._json(200, state)
@@ -1339,7 +1519,16 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json(
                             403, {"error": "ข้ามได้เฉพาะเจ้าของเพลง จอใหญ่ หรือผู้ดูแลเท่านั้น"}
                         )
-                    advance(room)
+                    room["play_guard_until"] = time.time() + 8
+                    queue_engine.skip(room)
+                    if room["now"]:
+                        room["playing"] = True
+                        room["dur"] = room["now"].get("duration") or 0
+                    else:
+                        room["playing"] = False
+                        room["dur"] = 0
+                    room["pos"] = 0.0
+                    room["at"] = time.time()
                     bump(room)
                     state = public_state(room, guest)
                 return self._json(200, state)
@@ -1361,13 +1550,15 @@ class Handler(BaseHTTPRequestHandler):
                     if room["closed"]:
                         raise RoomClosed(room["closed"])
                     self._require_staff(room, body)
-                    queue = room["queue"]
-                    idx = next((i for i, it in enumerate(queue) if it["id"] == body.get("id")), None)
-                    if idx is None:
-                        return self._json(404, {"error": "ไม่พบเพลงนี้ในคิว"})
-                    to = idx - 1 if body.get("to") == "up" else idx + 1
-                    to = max(0, min(len(queue) - 1, to))
-                    queue.insert(to, queue.pop(idx))
+                    item_id = body.get("id", "")
+                    try:
+                        if body.get("to") == "top":
+                            queue_engine.move_to_front(room, item_id)
+                        else:
+                            direction = "up" if body.get("to") == "up" else "down"
+                            queue_engine.reorder(room, item_id, direction)
+                    except queue_engine.QueueError as exc:
+                        return self._json(404, {"error": str(exc), "code": exc.code})
                     bump(room)
                 return self._json(200, "ok")
 
@@ -1377,7 +1568,7 @@ class Handler(BaseHTTPRequestHandler):
                     if room["closed"]:
                         raise RoomClosed(room["closed"])
                     self._require_staff(room, body)
-                    room["queue"].clear()
+                    queue_engine.clear_queue(room)
                     bump(room)
                 return self._json(200, "ok")
 
@@ -1434,6 +1625,219 @@ class Handler(BaseHTTPRequestHandler):
                     bump(room)
                 return self._json(200, "ok")
 
+            # ---- singer queue extras (staff) ---------------------------- #
+            if path == "/wm/host/change-singer":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    try:
+                        changed = queue_engine.change_singer(
+                            room,
+                            body.get("id", ""),
+                            {"nickname": body.get("nickname"), "avatar": body.get("avatar")},
+                            mode=body.get("mode") if "mode" in body else None,
+                            members=body.get("members") if "members" in body else None,
+                        )
+                    except queue_engine.QueueError as exc:
+                        status = {"not_found": 404}.get(exc.code, 400)
+                        return self._json(status, {"error": str(exc), "code": exc.code})
+                    bump(room)
+                return self._json(200, {"ok": changed})
+
+            # ---- party interactions ------------------------------------- #
+            if path == "/wm/party/reaction":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    guest, _ = self._room_participant(room, body)
+                    try:
+                        event = party_engine.add_reaction(room, guest, str(body.get("kind", "")))
+                    except party_engine.PartyError as exc:
+                        status = {"reactions_disabled": 403}.get(exc.code, 400)
+                        if exc.code == "reaction_rate_limited":
+                            status = 429
+                        return self._json(status, {"error": str(exc), "code": exc.code})
+                    bump(room)
+                return self._json(200, {"event": event})
+
+            if path == "/wm/party/vote":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    guest, _ = self._room_participant(room, body)
+                    try:
+                        result = party_engine.toggle_vote(room, guest["id"] if guest else "", str(body.get("id", "")))
+                    except party_engine.PartyError as exc:
+                        status = {"voting_disabled": 403, "not_found": 404, "not_votable": 409}.get(exc.code, 400)
+                        return self._json(status, {"error": str(exc), "code": exc.code})
+                    bump(room)
+                return self._json(200, result)
+
+            if path == "/wm/party/setting":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    try:
+                        settings_now = party_engine.set_setting(room, str(body.get("key", "")), body.get("value"))
+                    except party_engine.PartyError as exc:
+                        return self._json(400, {"error": str(exc), "code": exc.code})
+                    bump(room)
+                save_rooms()
+                return self._json(200, {"settings": settings_now, "seq": room["seq"]})
+
+            if path in ("/wm/party/random-song", "/wm/party/random-singer", "/wm/party/lucky-draw"):
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    try:
+                        if path == "/wm/party/random-song":
+                            chosen = party_engine.random_song(room)
+                            queue_engine.refresh_statuses(room)
+                            draw = {
+                                "kind": "random_song",
+                                "id": secrets.token_urlsafe(6),
+                                "at": time.time(),
+                                "item": {"id": chosen["id"], "title": chosen.get("title", ""),
+                                         "nickname": chosen.get("nickname", ""),
+                                         "avatar": chosen.get("avatar", DEFAULT_AVATAR),
+                                         "videoId": chosen.get("videoId", "")},
+                            }
+                        elif path == "/wm/party/random-singer":
+                            singer = party_engine.random_singer(room)
+                            draw = {"kind": "random_singer", "id": secrets.token_urlsafe(6),
+                                    "at": time.time(), "singer": singer}
+                        else:
+                            winner = party_engine.lucky_draw(room)
+                            draw = {"kind": "lucky_draw", "id": secrets.token_urlsafe(6),
+                                    "at": time.time(), "winner": winner}
+                    except party_engine.PartyError as exc:
+                        status = {"no_participants": 409, "queue_empty": 409}.get(exc.code, 400)
+                        return self._json(status, {"error": str(exc), "code": exc.code})
+                    room["draw"] = draw
+                    bump(room)
+                save_rooms()
+                return self._json(200, {"draw": draw})
+
+            if path == "/wm/party/clear-reactions":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    party_engine.clear_reactions(room)
+                    room["draw"] = None
+                    bump(room)
+                return self._json(200, "ok")
+
+            # ---- karaoke lyrics (staff edits, everyone reads) ----------- #
+            if path == "/wm/lyrics/set":
+                room = get_or_die(body.get("room", ""))
+                video_id = body.get("videoId")
+                if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
+                    return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                lrc = body.get("lrc") if isinstance(body.get("lrc"), str) else None
+                lines = body.get("lines") if isinstance(body.get("lines"), list) else None
+                source = "lrc" if lrc and not lines else "manual"
+                if lrc and lines:
+                    lrc = None  # explicit manual lines win when both are sent
+                try:
+                    record = lyric_engine.build_record(
+                        video_id, lrc=lrc, lines=lines, source=source,
+                        title=_clean_str(body.get("title"), 200),
+                        artist=_clean_str(body.get("artist"), 200),
+                    )
+                    if "offsetMs" in body:
+                        record["offsetMs"] = lyric_engine.normalize_offset(body.get("offsetMs"))
+                except lyric_engine.LyricsError as exc:
+                    return self._json(400, {"error": str(exc), "code": exc.code})
+                record["updatedBy"] = "staff"
+                lyrics_put(record)
+                with room["cond"]:
+                    room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
+                    bump(room)
+                return self._json(200, {"lyrics": lyric_engine.public_lyrics(record), "lyricsRev": room["lyrics_rev"]})
+
+            if path == "/wm/lyrics/offset":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                video_id = body.get("videoId")
+                if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
+                    return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
+                record = lyrics_get(video_id)
+                if not record:
+                    return self._json(404, {"error": "ยังไม่มีเนื้อเพลงของเพลงนี้", "code": "lyrics_missing"})
+                try:
+                    offset = lyric_engine.normalize_offset(body.get("offsetMs"))
+                except lyric_engine.LyricsError as exc:
+                    return self._json(400, {"error": str(exc), "code": exc.code})
+                record["offsetMs"] = offset
+                record["updatedAt"] = time.time()
+                lyrics_put(record)
+                with room["cond"]:
+                    room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
+                    bump(room)
+                return self._json(200, {"lyrics": lyric_engine.public_lyrics(record), "lyricsRev": room["lyrics_rev"]})
+
+            if path == "/wm/lyrics/delete":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                video_id = body.get("videoId")
+                if not isinstance(video_id, str) or not VIDEO_ID_RE.fullmatch(video_id):
+                    return self._json(400, {"error": "videoId ไม่ถูกต้อง", "code": "lyrics_invalid"})
+                lyrics_delete(video_id)
+                with room["cond"]:
+                    room["lyrics_rev"] = int(room.get("lyrics_rev", 0)) + 1
+                    bump(room)
+                return self._json(200, {"ok": True, "lyricsRev": room["lyrics_rev"]})
+
+            # ---- admin: participants ------------------------------------ #
+            if path == "/wm/admin/kick":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    guest_id = body.get("id")
+                    if not isinstance(guest_id, str) or not guest_id:
+                        return self._json(400, {"error": "ต้องระบุผู้เข้าร่วม"})
+                    removed = 0
+                    for key, guest in list(room["guest_sessions"].items()):
+                        if guest.get("id") == guest_id:
+                            room["guest_sessions"].pop(key, None)
+                            removed += 1
+                    room["seen"].pop(guest_id, None)
+                    # Cancel their waiting requests so the queue stays fair.
+                    for item in list(room["queue"]):
+                        if item.get("by") == guest_id:
+                            queue_engine.cancel_request(room, item["id"], None, staff=True)
+                    bump(room)
+                save_rooms()
+                return self._json(200, {"ok": True, "removed": removed})
+
+            # ---- admin: export event summary ---------------------------- #
+            if path == "/wm/admin/export":
+                room = get_or_die(body.get("room", ""))
+                with room["cond"]:
+                    if room["closed"]:
+                        raise RoomClosed(room["closed"])
+                    self._require_staff(room, body)
+                    summary = self._export_summary(room)
+                return self._json(200, summary)
+
             if path == "/wm/admin/logout":
                 return self._logout_admin(room_key(body.get("room", "")))
 
@@ -1465,6 +1869,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": "เกิดข้อผิดพลาด"})
 
     # ---- helpers --------------------------------------------------------- #
+
+    def _export_summary(self, room: dict) -> dict:
+        """Event summary for the admin export (JSON)."""
+        history = list(room.get("history") or [])
+        queue_stats = queue_engine.stats(room)
+        leaderboard = party_engine.leaderboard(room)
+        return {
+            "room": room["key"],
+            "exportedAt": time.time(),
+            "createdAt": room.get("created_at"),
+            "closed": room.get("closed"),
+            "counts": {
+                "guestsOnline": guests_online(room),
+                "waiting": len(room.get("queue") or []),
+                "songsSung": queue_stats["songsSung"],
+                "songsSkipped": queue_stats["songsSkipped"],
+                "reactions": sum(int(v) for v in (room.get("reactionTotals") or {}).values()
+                                 if isinstance(v, int)),
+                "luckyWinners": len(room.get("luckyWinners") or []),
+            },
+            "settings": party_engine.settings(room),
+            "songLimit": room.get("song_limit", 0),
+            "accepting": room.get("accepting", True),
+            "history": history,
+            "leaderboard": leaderboard,
+            "luckyWinners": room.get("luckyWinners") or [],
+            "now": queue_engine.public_item(room.get("now")),
+            "queue": [queue_engine.public_item(i) for i in (room.get("queue") or [])],
+        }
 
     def _room_closed(self, reason: str):
         return self._json(410, {"error": "ห้องนี้ถูกปิดแล้ว", "reason": reason})
@@ -1595,9 +2028,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise RoomClosed(room["closed"])
             guest = self._guest(room)
             if guest:
-                return self._json(200, {"nickname": guest["nickname"]})
+                return self._json(200, {"nickname": guest["nickname"], "avatar": guest.get("avatar") or DEFAULT_AVATAR})
 
             nickname = guest_nickname(body)
+            avatar = guest_avatar(body.get("avatar"))
             stored_invite = room["guest_invite"]
             pin = invite_pin(stored_invite)
             invite = body.get("invite", "")
@@ -1627,13 +2061,15 @@ class Handler(BaseHTTPRequestHandler):
             guest = {
                 "id": secrets.token_urlsafe(12),
                 "nickname": nickname,
+                "avatar": avatar,
                 "expires_at": time.time() + COOKIE_MAX_AGE,
             }
             room["guest_sessions"][_hash_token(token)] = guest
             touch_guest(room, guest["id"])
             bump(room)
         save_rooms()
-        return self._json(200, {"nickname": nickname}, cookies=[self._set_auth_cookie(room["key"], token, GUEST_COOKIE)])
+        return self._json(200, {"nickname": nickname, "avatar": avatar},
+                          cookies=[self._set_auth_cookie(room["key"], token, GUEST_COOKIE)])
 
     def _rename_guest(self, room: dict, body: dict):
         with room["cond"]:
@@ -1643,15 +2079,21 @@ class Handler(BaseHTTPRequestHandler):
             if not guest:
                 raise GuestJoinRequired
             nickname = guest_nickname(body)
+            avatar = guest_avatar(body.get("avatar")) if "avatar" in body else guest.get("avatar") or DEFAULT_AVATAR
             guest["nickname"] = nickname
+            guest["avatar"] = avatar
             for item in room["queue"]:
                 if item.get("by") == guest["id"]:
                     item["nickname"] = nickname
+                    item["avatar"] = avatar
+                    item["singers"] = queue_engine.singers_of(item)
             if room["now"] and room["now"].get("by") == guest["id"]:
                 room["now"]["nickname"] = nickname
+                room["now"]["avatar"] = avatar
+                room["now"]["singers"] = queue_engine.singers_of(room["now"])
             bump(room)
         save_rooms()
-        return self._json(200, {"nickname": nickname})
+        return self._json(200, {"nickname": nickname, "avatar": avatar})
 
     def _leave_guest(self, key: str):
         if not valid_name(key):
@@ -1854,6 +2296,7 @@ def main():
     with ThreadingHTTPServer((HOST, PORT), Handler) as server:
         invite_cipher()
         load_rooms()
+        load_lyrics()
         signal.signal(signal.SIGTERM, stop)
         threading.Thread(target=cleanup_worker, daemon=True).start()
         for _ in range(4):
