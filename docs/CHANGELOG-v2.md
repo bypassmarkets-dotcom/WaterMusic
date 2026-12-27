@@ -30,3 +30,4 @@ Modifications to WaterMusic (GPL-3.0-or-later). Original license and notices kep
 - Limits on open rooms, new rooms per address, and searches; repeated searches are answered from a 10-minute cache.
 - Larger listen backlog so many phones can connect at the same moment.
 - `deploy/nginx.conf` sends `X-Forwarded-For`; `sing-together.service` raises the open-file and task limits. Copy both again when upgrading.
+- `scripts/setup-server.sh` sets up or upgrades a whole server with one command.
