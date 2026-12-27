@@ -24,4 +24,8 @@ Data flow: POST → validate → mutate room under `room["cond"]` → `bump(room
 
 Room dict additions (v2): `history`, `votes`, `reactions`, `reactionTimes`, `reactionTotals`, `luckyWinners`, `party` settings, `draw`, `lyrics_rev`. Queue items: `avatar`, `mode`, `members`, `singers`, `status`, `requestedAt`, `startedAt`, `endedAt`. Guest session: `avatar`.
 
+Lyrics belong to one room: `lyrics.json` maps `lyrics_id` (scrypt of room name + password) to that room's songs, so reopening a room with the same password finds its lyrics and no other room can read or change them. They are forgotten 14 days after the room was last open. A v1 (shared) store is copied into each open room on first start and kept as `lyrics.json.v1`.
+
+Public limits (`.env.example`): open rooms in total, new rooms and searches per visitor address, searches per participant. Search results are cached for 10 minutes. The visitor address is the last `X-Forwarded-For` entry, trusted only from a local or private peer.
+
 Security invariants: staff-only routes call `_require_staff` (role host + hostSession + cookie, or admin cookie); guests only touch their own items; JSON body capped 16 KiB; same-origin/`Sec-Fetch-Site` check; CSP without inline scripts; all user strings rendered via `esc()`/textContent.

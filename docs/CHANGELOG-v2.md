@@ -23,3 +23,10 @@ Modifications to WaterMusic (GPL-3.0-or-later). Original license and notices kep
 
 ## Preserved (not regressed)
 - YouTube search & link add, age-restriction probes, encrypted rooms.json with atomic writes and Fernet keys in `$XDG_STATE_HOME/watermusic/`, QR invite (`#invite=`), 6-digit PIN, salted scrypt room password, Host/Admin/Guest HttpOnly Secure SameSite=Strict cookies, same-origin POST enforcement, SSE state stream, song limit per listener, accept-lock, clear/close room, host takeover and timeout close.
+
+## Ready for public use
+
+- Lyrics belong to one room; other rooms can no longer read, change or delete them. Reopening a room with the same password brings its lyrics back.
+- Limits on open rooms, new rooms per address, and searches; repeated searches are answered from a 10-minute cache.
+- Larger listen backlog so many phones can connect at the same moment.
+- `deploy/nginx.conf` sends `X-Forwarded-For`; `sing-together.service` raises the open-file and task limits. Copy both again when upgrading.

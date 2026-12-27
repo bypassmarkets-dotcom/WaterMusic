@@ -6,6 +6,7 @@ venv/
 rooms.json
 lyrics.json
 rooms.json.*
+lyrics.json.*
 *.key
 .env
 .dev.vars
