@@ -1,0 +1,7 @@
+# SING TOGETHER 2027 — Caddy HTTPS reverse proxy
+music.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}

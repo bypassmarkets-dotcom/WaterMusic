@@ -1,0 +1,17 @@
+# /etc/systemd/system/sing-together.service
+[Unit]
+Description=SING TOGETHER 2027 (WaterMusic) karaoke party
+After=network.target
+
+[Service]
+Type=simple
+User=watermusic
+WorkingDirectory=/opt/sing-together
+EnvironmentFile=/opt/sing-together/.env
+ExecStart=/opt/sing-together/.venv/bin/python server.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

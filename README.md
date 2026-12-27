@@ -1,3 +1,37 @@
+# SING TOGETHER 2027 — New Year Karaoke & Interactive Party
+
+> **Version 2.0.0** · built on **WaterMusic** (same repository, GPL-3.0-or-later) · Thai-first, English second · timezone **Asia/Bangkok**.
+> Modifications: singer queue, karaoke lyric engine (LRC + manual timing), party interactions (reactions, voting, random song/singer, lucky draw, leaderboard), Bangkok New Year countdown, new landing/guest/host UI and an Admin control panel at `/admin/<room>`.
+> Original WaterMusic features (YouTube search/add, encrypted room store, QR invite + PIN, Host/Admin/Guest cookies, SSE sync, song limit, age-restriction checks) are preserved.
+> Full change list: [`docs/CHANGELOG-v2.md`](docs/CHANGELOG-v2.md) · Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Deployment: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) · Tests: [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md).
+
+## Quick start (v2.0)
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt          # pytest for the test suite
+python3 -m pytest tests/ -q                  # 134 tests
+WATERMUSIC_HOST=0.0.0.0 WATERMUSIC_PORT=3000 WATERMUSIC_PUBLIC_URL=https://your-domain python3 server.py
+```
+
+| URL | Page |
+| --- | --- |
+| `/` | **Landing** — create party room / join room / scan-QR help + live New Year countdown (Bangkok) |
+| `/host/<room>` | **Big screen** — YouTube player, karaoke lyrics overlay, singer card, queue, QR, leaderboard, countdown, fireworks |
+| `/r/<room>` | **Guest (mobile)** — avatar, solo/duet/group, search/paste YouTube, queue, votes, reactions, countdown |
+| `/admin/<room>` | **Admin panel** — playback, queue, participants (kick), settings, lyrics editor (LRC/offset), random/lucky, export JSON, close room |
+
+New API endpoints (all POST are JSON, same-origin, cookie-authenticated; staff actions require `role: host|admin`):
+`GET /wm/countdown`, `GET /wm/avatars`, `GET /wm/lyrics?room&videoId`, `GET /wm/participants?room&role=admin`,
+`POST /wm/lyrics/set|offset|delete`, `POST /wm/party/reaction`, `POST /wm/party/vote`, `POST /wm/party/setting`,
+`POST /wm/party/random-song|random-singer|lucky-draw`, `POST /wm/party/clear-reactions`,
+`POST /wm/host/change-singer`, `POST /wm/admin/kick`, `POST /wm/admin/export`.
+`POST /wm/add` now accepts `mode` (`solo|duet|group`) and `members`; `POST /wm/guest/join` and `/wm/guest/nickname` accept `avatar`.
+
+Lyrics are **shared operator-entered LRC or manually timed lines only** — the app never invents lyrics or timestamps, and ordinary YouTube videos do not pretend to have synchronized lyrics. Respect copyright; do not upload lyrics you are not licensed to use.
+
+---
+
 <p align="center">
   <img src="logo.svg" alt="WaterMusic" width="480">
 </p>
